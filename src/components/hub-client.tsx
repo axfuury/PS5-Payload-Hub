@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { toast } from "sonner";
 import { api } from "../../convex/_generated/api";
@@ -10,6 +10,15 @@ import { PayloadDetailSheet } from "@/components/payload-detail-sheet";
 import { PayloadGrid } from "@/components/payload-grid";
 import { getOrCreateDeviceToken } from "@/lib/device-token";
 import { formatRelativeDate, type RepoCategory, type SortOption } from "@/lib/format";
+import {
+  findConsoleInstalledItem,
+  getInstalledPayloadsServerSnapshot,
+  getInstalledPayloadsSnapshot,
+  resolvePayloadInstallStatus,
+  subscribeInstalledPayloads,
+  type PayloadInstallStatus,
+} from "@/lib/installed-payloads";
+import { computeSlotSlug, usePs5ConsoleBridge } from "@/lib/ps5-console-bridge";
 import {
   getCachedDescription,
   getDescriptionLanguage,
@@ -31,12 +40,14 @@ export function HubClient() {
   const [category, setCategory] = useState<"all" | RepoCategory>("all");
   const [firmware, setFirmware] = useState("Todos");
   const [sortBy, setSortBy] = useState<SortOption>("recommended");
+  const [onlyUpdates, setOnlyUpdates] = useState(false);
 
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
   const [votingRepoId, setVotingRepoId] = useState<string | null>(null);
   const [translatedByCacheKey, setTranslatedByCacheKey] = useState<Record<string, string>>({});
   const [isTranslating, setIsTranslating] = useState(false);
 
+  const consoleBridge = usePs5ConsoleBridge();
   const inFlightKeysRef = useRef<Set<string>>(new Set());
   const failedCooldownRef = useRef<Map<string, number>>(new Map());
 
@@ -49,6 +60,11 @@ export function HubClient() {
     subscribeDescriptionLanguage,
     getDescriptionLanguage,
     getDefaultDescriptionLang,
+  );
+  const installedPayloads = useSyncExternalStore(
+    subscribeInstalledPayloads,
+    getInstalledPayloadsSnapshot,
+    getInstalledPayloadsServerSnapshot,
   );
 
   useEffect(() => {
@@ -181,14 +197,63 @@ export function HubClient() {
     [descriptionLang, translatedByCacheKey],
   );
 
+  const installStatusBySlug = useMemo(() => {
+    const map: Record<string, PayloadInstallStatus> = {};
+    if (!repos) return map;
+
+    const consoleSlotsSet = new Set(consoleBridge.installedSlots);
+    for (const repo of repos) {
+      const slotSlug = computeSlotSlug(repo.name || repo.displayName);
+      const consoleItem = consoleBridge.active
+        ? findConsoleInstalledItem(consoleBridge.installedItems, repo)
+        : undefined;
+      map[repo.canonicalSlug] = resolvePayloadInstallStatus({
+        canonicalSlug: repo.canonicalSlug,
+        latestTag: repo.latestTag,
+        latestAssetSha256: repo.latestAssetSha256,
+        record: installedPayloads[repo.canonicalSlug],
+        consoleItem,
+        isConsoleSlotPresent: consoleBridge.active && consoleSlotsSet.has(slotSlug),
+        consoleSlotsLoaded: consoleBridge.active && consoleBridge.slotsLoaded,
+      });
+    }
+    return map;
+  }, [
+    repos,
+    installedPayloads,
+    consoleBridge.active,
+    consoleBridge.installedSlots,
+    consoleBridge.installedItems,
+    consoleBridge.slotsLoaded,
+  ]);
+
+  const updatesCount = useMemo(() => {
+    if (!repos) return 0;
+    let count = 0;
+    for (const repo of repos) {
+      if (installStatusBySlug[repo.canonicalSlug]?.kind === "update_available") {
+        count += 1;
+      }
+    }
+    return count;
+  }, [repos, installStatusBySlug]);
+
+  const displayedRepos = useMemo(() => {
+    if (!repos || !onlyUpdates) return repos;
+    return repos.filter(
+      (repo) => installStatusBySlug[repo.canonicalSlug]?.kind === "update_available",
+    );
+  }, [repos, onlyUpdates, installStatusBySlug]);
+
   const hasActiveFilters =
-    Boolean(debouncedSearch) || category !== "all" || firmware !== "Todos";
+    Boolean(debouncedSearch) || category !== "all" || firmware !== "Todos" || onlyUpdates;
 
   const handleClearFilters = () => {
     setSearch("");
     setDebouncedSearch("");
     setCategory("all");
     setFirmware("Todos");
+    setOnlyUpdates(false);
   };
 
   const handleVote = async (repoId: RepositoryId, direction: "up" | "down") => {
@@ -263,14 +328,18 @@ export function HubClient() {
           onFirmwareChange={setFirmware}
           sortBy={sortBy}
           onSortByChange={setSortBy}
+          updatesCount={updatesCount}
+          onlyUpdates={onlyUpdates}
+          onOnlyUpdatesChange={setOnlyUpdates}
         />
 
         <PayloadGrid
-          repos={repos}
+          repos={displayedRepos}
           isLoading={repos === undefined}
           hasActiveFilters={hasActiveFilters}
           myVotes={myVotes}
           votingRepoId={votingRepoId}
+          installStatusBySlug={installStatusBySlug}
           onSelectRepo={(canonicalSlug) => setSelectedSlug(canonicalSlug)}
           onVote={handleVote}
           onClearFilters={handleClearFilters}
@@ -285,6 +354,8 @@ export function HubClient() {
         votingRepoId={votingRepoId}
         onVote={handleVote}
         resolveDescription={resolveDescription}
+        consoleBridge={consoleBridge}
+        installedPayloads={installedPayloads}
       />
     </div>
   );

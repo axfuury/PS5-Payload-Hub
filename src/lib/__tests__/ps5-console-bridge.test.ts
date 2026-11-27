@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   computeSlotSlug,
   fetchConsoleBridgeStatus,
+  fetchInstalledInventory,
   fetchInstalledSlots,
   filterConsoleReleaseAssets,
   installPayloadToManager,
@@ -49,6 +50,30 @@ describe("PS5 console store bridge client", () => {
       new Response(JSON.stringify({ ok: true, slots: ["ftpsrv", "ps5upload"] }), { status: 200 }),
     );
     expect(slots).toEqual(["ftpsrv", "ps5upload"]);
+
+    const v14Inventory = await fetchInstalledInventory(async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          slots: ["ps5upload"],
+          items: [
+            {
+              slot: "ps5upload",
+              filename: "ps5upload-12.6.43.elf",
+              sha256: "e".repeat(64),
+              versionTag: "v12.6.43",
+              canonicalSlug: "phantomptr/ps5upload",
+              originDetail:
+                "https://github.com/phantomptr/ps5upload/releases/download/v12.6.43/ps5upload-12.6.43.elf",
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    expect(v14Inventory.slots).toEqual(["ps5upload"]);
+    expect(v14Inventory.items).toHaveLength(1);
+    expect(v14Inventory.items[0]?.canonicalSlug).toBe("phantomptr/ps5upload");
 
     const inactive = await fetchConsoleBridgeStatus(async () => new Response(null, { status: 404 }));
     expect(inactive.active).toBe(false);

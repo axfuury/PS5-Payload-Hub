@@ -6,6 +6,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { Drawer } from "vaul";
 import {
   AlertCircle,
+  ArrowUpCircle,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -35,11 +36,18 @@ import {
   getCategoryLabel,
 } from "@/lib/format";
 import {
+  findConsoleInstalledItem,
+  recordInstalledPayload,
+  removeInstalledPayload,
+  resolvePayloadInstallStatus,
+  type InstalledPayloadsMap,
+} from "@/lib/installed-payloads";
+import {
   computeSlotSlug,
   filterConsoleReleaseAssets,
   installPayloadToManager,
   isExecutablePayloadAsset,
-  usePs5ConsoleBridge,
+  type ConsoleBridgeStatus,
 } from "@/lib/ps5-console-bridge";
 import { cn } from "@/lib/utils";
 import type { RepositoryId } from "@/lib/types";
@@ -51,6 +59,8 @@ interface PayloadDetailSheetProps {
   votingRepoId: string | null;
   onVote: (repoId: RepositoryId, direction: "up" | "down") => void;
   resolveDescription?: (rawDescription: string) => string;
+  consoleBridge: ConsoleBridgeStatus;
+  installedPayloads: InstalledPayloadsMap;
 }
 
 function useIsMobileViewport(): boolean {
@@ -90,9 +100,10 @@ function PayloadDetailContent({
   votingRepoId,
   onVote,
   resolveDescription,
+  consoleBridge,
+  installedPayloads,
 }: Omit<PayloadDetailSheetProps, "slug"> & { slug: string }) {
   const detail = useQuery(api.repositories.getBySlug, { canonicalSlug: slug });
-  const consoleBridge = usePs5ConsoleBridge();
   const [copiedSha, setCopiedSha] = useState<string | null>(null);
   const [releasesExpanded, setReleasesExpanded] = useState(false);
   const [installingKey, setInstallingKey] = useState<string | null>(null);
@@ -174,23 +185,53 @@ function PayloadDetailContent({
   };
 
   const repoSlotSlug = computeSlotSlug(repository.name || repository.displayName);
-  const isInstalledInManager =
-    consoleBridge.active && consoleBridge.installedSlots.includes(repoSlotSlug);
+  const consoleItem = consoleBridge.active
+    ? findConsoleInstalledItem(consoleBridge.installedItems, repository)
+    : undefined;
+  const isConsoleSlotPresent =
+    consoleBridge.active &&
+    (Boolean(consoleItem) || consoleBridge.installedSlots.includes(repoSlotSlug));
+  const trackedRecord = installedPayloads[repository.canonicalSlug];
+  const installStatus = resolvePayloadInstallStatus({
+    canonicalSlug: repository.canonicalSlug,
+    latestTag: repository.latestTag,
+    latestAssetSha256: repository.latestAssetSha256,
+    record: trackedRecord,
+    consoleItem,
+    isConsoleSlotPresent,
+    consoleSlotsLoaded: consoleBridge.active && consoleBridge.slotsLoaded,
+  });
+  const activeInstalledTag =
+    installStatus.kind === "up_to_date" || installStatus.kind === "update_available"
+      ? installStatus.installedTag
+      : undefined;
 
   const handleInstallToManager = async (asset: {
     key: string;
     url: string;
     sha256?: string;
     name?: string;
+    versionTag?: string;
   }) => {
     setInstallingKey(asset.key);
     try {
+      const versionTag = asset.versionTag?.trim() || repository.latestTag?.trim();
       const res = await installPayloadToManager({
         url: asset.url,
         sha256: asset.sha256,
         name: asset.name,
         slotName: repository.name || repository.displayName,
+        versionTag,
+        canonicalSlug: repository.canonicalSlug,
       });
+      if (versionTag) {
+        recordInstalledPayload(repository.canonicalSlug, {
+          versionTag,
+          assetName: res.name || asset.name,
+          sha256: res.sha256 ?? asset.sha256,
+          source: "console",
+        });
+      }
       await consoleBridge.refreshInstalledSlots();
       toast.success(`Instalado no Payload Manager: ${res.name}.`);
     } catch (err) {
@@ -199,6 +240,25 @@ function PayloadDetailContent({
     } finally {
       setInstallingKey(null);
     }
+  };
+
+  const handleMarkManualInstalled = (
+    targetTag?: string,
+    targetAsset?: { name?: string; sha256?: string },
+  ) => {
+    const versionTag = (targetTag ?? repository.latestTag)?.trim() || "latest";
+    recordInstalledPayload(repository.canonicalSlug, {
+      versionTag,
+      assetName: targetAsset?.name ?? repository.latestAssetName,
+      sha256: targetAsset?.sha256 ?? repository.latestAssetSha256,
+      source: "manual",
+    });
+    toast.success(`Marcado como instalado (${versionTag}).`);
+  };
+
+  const handleRemoveTracking = () => {
+    removeInstalledPayload(repository.canonicalSlug);
+    toast.success("Marcação de versão removida.");
   };
 
   const primaryExecutable = isExecutablePayloadAsset(
@@ -395,13 +455,42 @@ function PayloadDetailContent({
 
           {repository.latestAssetUrl ? (
             consoleBridge.active && primaryExecutable ? (
-              <div className="space-y-2">
-                {isInstalledInManager ? (
+              <div className="space-y-2.5">
+                {installStatus.kind === "update_available" ? (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                    <span className="inline-flex items-center gap-2 font-medium">
+                      <ArrowUpCircle className="size-4 shrink-0 text-amber-400" />
+                      <span>Atualização disponível</span>
+                    </span>
+                    <span className="font-mono text-[11px] text-amber-300 tabular-nums">
+                      {installStatus.installedTag} → {installStatus.latestTag}
+                    </span>
+                  </div>
+                ) : installStatus.kind === "up_to_date" ? (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-300">
+                    <span className="inline-flex items-center gap-2">
+                      <CheckCircle2 className="size-4 shrink-0" />
+                      <span>
+                        Instalado (<span className="font-mono tabular-nums">{installStatus.installedTag}</span>)
+                      </span>
+                    </span>
+                    {trackedRecord ? (
+                      <button
+                        type="button"
+                        onClick={handleRemoveTracking}
+                        className="text-[11px] font-medium text-slate-400 underline-offset-2 hover:text-white hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                      >
+                        Remover
+                      </button>
+                    ) : null}
+                  </div>
+                ) : installStatus.kind === "installed_untracked" ? (
                   <div className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-300">
                     <CheckCircle2 className="size-4 shrink-0" />
                     <span>Presente no Payload Manager</span>
                   </div>
                 ) : null}
+
                 <Button
                   type="button"
                   disabled={installingKey !== null}
@@ -411,34 +500,105 @@ function PayloadDetailContent({
                       url: repository.latestAssetUrl!,
                       sha256: repository.latestAssetSha256,
                       name: repository.latestAssetName,
+                      versionTag: repository.latestTag,
                     })
                   }
                   className="min-h-[44px] w-full rounded-full bg-[#0070D1] px-5 text-sm font-semibold text-white shadow-[0_10px_24px_-8px_rgba(0,112,209,0.85)] transition-all hover:bg-[#1a84e0] focus-visible:ring-2 focus-visible:ring-sky-300"
                 >
                   {installingKey === "primary" ? (
                     <Loader2 className="size-4 animate-spin" />
+                  ) : installStatus.kind === "update_available" ? (
+                    <ArrowUpCircle className="size-4" />
                   ) : (
                     <FolderDown className="size-4" />
                   )}
                   <span>
                     {installingKey === "primary"
-                      ? "Instalando..."
-                      : isInstalledInManager
-                        ? "Reinstalar / Atualizar no Payload Manager"
-                        : "Instalar no Payload Manager"}
+                      ? installStatus.kind === "update_available"
+                        ? "Atualizando..."
+                        : "Instalando..."
+                      : installStatus.kind === "update_available"
+                        ? `Atualizar para ${installStatus.latestTag}`
+                        : installStatus.kind === "up_to_date"
+                          ? "Reinstalar no Payload Manager"
+                          : installStatus.kind === "installed_untracked"
+                            ? "Atualizar no Payload Manager"
+                            : "Instalar no Payload Manager"}
                   </span>
                 </Button>
               </div>
             ) : (
-              <a
-                href={repository.latestAssetUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-[#0070D1] px-5 text-sm font-semibold text-white shadow-[0_10px_24px_-8px_rgba(0,112,209,0.85)] transition-all hover:bg-[#1a84e0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
-              >
-                <Download className="size-4" />
-                <span>Baixar Payload</span>
-              </a>
+              <div className="space-y-2.5">
+                {installStatus.kind === "update_available" ? (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                    <span className="inline-flex items-center gap-2 font-medium">
+                      <ArrowUpCircle className="size-4 shrink-0 text-amber-400" />
+                      <span>Atualização disponível</span>
+                    </span>
+                    <span className="font-mono text-[11px] text-amber-300 tabular-nums">
+                      {installStatus.installedTag} → {installStatus.latestTag}
+                    </span>
+                  </div>
+                ) : installStatus.kind === "up_to_date" ? (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-300">
+                    <span className="inline-flex items-center gap-2">
+                      <CheckCircle2 className="size-4 shrink-0" />
+                      <span>
+                        Instalado (<span className="font-mono tabular-nums">{installStatus.installedTag}</span>)
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleRemoveTracking}
+                      className="text-[11px] font-medium text-slate-400 underline-offset-2 hover:text-white hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                    >
+                      Remover
+                    </button>
+                  </div>
+                ) : null}
+
+                <a
+                  href={repository.latestAssetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-[#0070D1] px-5 text-sm font-semibold text-white shadow-[0_10px_24px_-8px_rgba(0,112,209,0.85)] transition-all hover:bg-[#1a84e0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+                >
+                  {installStatus.kind === "update_available" ? (
+                    <ArrowUpCircle className="size-4" />
+                  ) : (
+                    <Download className="size-4" />
+                  )}
+                  <span>
+                    {installStatus.kind === "update_available"
+                      ? `Baixar ${installStatus.latestTag}`
+                      : "Baixar Payload"}
+                  </span>
+                </a>
+
+                {repository.latestTag && installStatus.kind !== "up_to_date" ? (
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => handleMarkManualInstalled()}
+                      className="min-h-[40px] flex-1 rounded-full border-slate-800 bg-[#060a14]/80 px-4 text-xs font-medium text-slate-200 hover:border-sky-500/40 hover:bg-slate-900 hover:text-white"
+                    >
+                      <Check className="size-3.5 text-emerald-400" />
+                      <span>Marcar {repository.latestTag} como instalado</span>
+                    </Button>
+                    {installStatus.kind === "update_available" ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        onClick={handleRemoveTracking}
+                        className="min-h-[40px] rounded-full px-3 text-xs text-slate-400 hover:bg-slate-800 hover:text-white"
+                      >
+                        Remover
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
             )
           ) : null}
         </div>
@@ -489,6 +649,14 @@ function PayloadDetailContent({
                           <span className="font-mono text-xs font-semibold text-white tabular-nums">
                             {release.tagName}
                           </span>
+                          {activeInstalledTag === release.tagName ? (
+                            <Badge
+                              variant="outline"
+                              className="rounded-full border-emerald-500/30 bg-emerald-500/10 text-[10px] text-emerald-300"
+                            >
+                              Instalada
+                            </Badge>
+                          ) : null}
                           {release.isPrerelease ? (
                             <Badge
                               variant="outline"
@@ -498,9 +666,23 @@ function PayloadDetailContent({
                             </Badge>
                           ) : null}
                         </div>
-                        <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                          {formatRelativeDate(release.publishedAt)}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          {!consoleBridge.active && trackedRecord?.versionTag !== release.tagName ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleMarkManualInstalled(release.tagName, consoleAssets[0])
+                              }
+                              aria-label={`Marcar ${release.tagName} como instalada`}
+                              className="rounded-full border border-slate-800 bg-[#060a14] px-2.5 py-0.5 text-[11px] font-medium text-slate-300 transition-colors hover:border-sky-500/40 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                            >
+                              Marcar
+                            </button>
+                          ) : null}
+                          <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                            {formatRelativeDate(release.publishedAt)}
+                          </span>
+                        </div>
                       </div>
 
                       {consoleAssets.length > 0 ? (
@@ -552,6 +734,7 @@ function PayloadDetailContent({
                                         url: asset.downloadUrl,
                                         sha256: asset.sha256,
                                         name: asset.name,
+                                        versionTag: release.tagName,
                                       })
                                     }
                                     aria-label={`Instalar ${asset.name} no Payload Manager`}
@@ -601,6 +784,8 @@ export function PayloadDetailSheet({
   votingRepoId,
   onVote,
   resolveDescription,
+  consoleBridge,
+  installedPayloads,
 }: PayloadDetailSheetProps) {
   const isMobile = useIsMobileViewport();
 
@@ -637,6 +822,8 @@ export function PayloadDetailSheet({
                 votingRepoId={votingRepoId}
                 onVote={onVote}
                 resolveDescription={resolveDescription}
+                consoleBridge={consoleBridge}
+                installedPayloads={installedPayloads}
               />
             ) : null}
           </Drawer.Content>
@@ -677,6 +864,8 @@ export function PayloadDetailSheet({
               votingRepoId={votingRepoId}
               onVote={onVote}
               resolveDescription={resolveDescription}
+              consoleBridge={consoleBridge}
+              installedPayloads={installedPayloads}
             />
           </motion.aside>
         </div>

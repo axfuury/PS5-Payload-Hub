@@ -2,11 +2,22 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+export interface ConsoleInstalledItem {
+  slot: string;
+  filename?: string;
+  sha256?: string;
+  versionTag?: string;
+  canonicalSlug?: string;
+  originDetail?: string;
+}
+
 export interface ConsoleBridgeStatus {
   active: boolean;
   version?: string;
   storageDir?: string;
   installedSlots: string[];
+  installedItems: ConsoleInstalledItem[];
+  slotsLoaded: boolean;
   refreshInstalledSlots: () => Promise<void>;
 }
 
@@ -15,6 +26,8 @@ export interface ConsolePayloadRequest {
   sha256?: string;
   name?: string;
   slotName?: string;
+  versionTag?: string;
+  canonicalSlug?: string;
 }
 
 export interface ConsoleInstallResponse {
@@ -127,24 +140,70 @@ export async function fetchConsoleBridgeStatus(
   }
 }
 
-export async function fetchInstalledSlots(
+export interface ConsoleInstalledInventory {
+  slots: string[];
+  items: ConsoleInstalledItem[];
+}
+
+function parseInstalledItem(raw: unknown): ConsoleInstalledItem | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const slot = typeof obj.slot === "string" ? obj.slot.trim() : "";
+  if (!slot) return null;
+
+  return {
+    slot,
+    ...(typeof obj.filename === "string" && obj.filename.trim()
+      ? { filename: obj.filename.trim() }
+      : {}),
+    ...(typeof obj.sha256 === "string" && obj.sha256.trim()
+      ? { sha256: obj.sha256.trim().toLowerCase() }
+      : {}),
+    ...(typeof obj.versionTag === "string" && obj.versionTag.trim()
+      ? { versionTag: obj.versionTag.trim() }
+      : {}),
+    ...(typeof obj.canonicalSlug === "string" && obj.canonicalSlug.trim()
+      ? { canonicalSlug: obj.canonicalSlug.trim().toLowerCase() }
+      : {}),
+    ...(typeof obj.originDetail === "string" && obj.originDetail.trim()
+      ? { originDetail: obj.originDetail.trim() }
+      : {}),
+  };
+}
+
+export async function fetchInstalledInventory(
   fetchFn: typeof fetch = globalThis.fetch,
-): Promise<string[]> {
+): Promise<ConsoleInstalledInventory> {
   try {
     const res = await fetchFn("/api/local/installed", {
       method: "GET",
       cache: "no-store",
-      signal: AbortSignal.timeout(1500),
+      signal: AbortSignal.timeout(2500),
     });
-    if (!res.ok) return [];
+    if (!res.ok) return { slots: [], items: [] };
     const data = (await res.json()) as Record<string, unknown>;
-    if (data.ok === true && Array.isArray(data.slots)) {
-      return data.slots.filter((s): s is string => typeof s === "string");
-    }
-    return [];
+    if (data.ok !== true) return { slots: [], items: [] };
+
+    const slots = Array.isArray(data.slots)
+      ? data.slots.filter((s): s is string => typeof s === "string")
+      : [];
+    const items = Array.isArray(data.items)
+      ? data.items
+          .map(parseInstalledItem)
+          .filter((item): item is ConsoleInstalledItem => item !== null)
+      : [];
+
+    return { slots, items };
   } catch {
-    return [];
+    return { slots: [], items: [] };
   }
+}
+
+export async function fetchInstalledSlots(
+  fetchFn: typeof fetch = globalThis.fetch,
+): Promise<string[]> {
+  const inventory = await fetchInstalledInventory(fetchFn);
+  return inventory.slots;
 }
 
 export async function installPayloadToManager(
@@ -159,6 +218,8 @@ export async function installPayloadToManager(
       ...(payload.sha256 ? { sha256: payload.sha256 } : {}),
       ...(payload.name ? { name: payload.name } : {}),
       ...(payload.slotName ? { slotName: payload.slotName } : {}),
+      ...(payload.versionTag ? { versionTag: payload.versionTag } : {}),
+      ...(payload.canonicalSlug ? { canonicalSlug: payload.canonicalSlug } : {}),
     }),
     signal: AbortSignal.timeout(45_000),
   });
@@ -195,10 +256,14 @@ export function usePs5ConsoleBridge(): ConsoleBridgeStatus {
   const [version, setVersion] = useState<string | undefined>(undefined);
   const [storageDir, setStorageDir] = useState<string | undefined>(undefined);
   const [installedSlots, setInstalledSlots] = useState<string[]>([]);
+  const [installedItems, setInstalledItems] = useState<ConsoleInstalledItem[]>([]);
+  const [slotsLoaded, setSlotsLoaded] = useState(false);
 
   const refreshInstalledSlots = useCallback(async () => {
-    const slots = await fetchInstalledSlots();
-    setInstalledSlots(slots);
+    const inventory = await fetchInstalledInventory();
+    setInstalledSlots(inventory.slots);
+    setInstalledItems(inventory.items);
+    setSlotsLoaded(true);
   }, []);
 
   useEffect(() => {
@@ -213,9 +278,11 @@ export function usePs5ConsoleBridge(): ConsoleBridgeStatus {
       setVersion(next.version);
       setStorageDir(next.storageDir);
       if (next.active) {
-        const slots = await fetchInstalledSlots();
+        const inventory = await fetchInstalledInventory();
         if (!cancelled) {
-          setInstalledSlots(slots);
+          setInstalledSlots(inventory.slots);
+          setInstalledItems(inventory.items);
+          setSlotsLoaded(true);
         }
       }
     });
@@ -230,6 +297,8 @@ export function usePs5ConsoleBridge(): ConsoleBridgeStatus {
     version,
     storageDir,
     installedSlots,
+    installedItems,
+    slotsLoaded,
     refreshInstalledSlots,
   };
 }

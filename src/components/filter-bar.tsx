@@ -1,5 +1,6 @@
 "use client";
 
+import { ArrowUpCircle } from "lucide-react";
 import {
   Select,
   SelectContent,
@@ -23,6 +24,9 @@ interface FilterBarProps {
   onFirmwareChange: (firmware: string) => void;
   sortBy: SortOption;
   onSortByChange: (sortBy: SortOption) => void;
+  updatesCount?: number;
+  onlyUpdates?: boolean;
+  onOnlyUpdatesChange?: (onlyUpdates: boolean) => void;
 }
 
 export function FilterBar({
@@ -32,6 +36,9 @@ export function FilterBar({
   onFirmwareChange,
   sortBy,
   onSortByChange,
+  updatesCount = 0,
+  onlyUpdates = false,
+  onOnlyUpdatesChange,
 }: FilterBarProps) {
   const currentSortLabel =
     SORT_OPTIONS.find((option) => option.value === sortBy)?.label ?? "Recomendados";
@@ -61,6 +68,23 @@ export function FilterBar({
             </button>
           );
         })}
+
+        {(updatesCount > 0 || onlyUpdates) && onOnlyUpdatesChange ? (
+          <button
+            type="button"
+            aria-pressed={onlyUpdates}
+            onClick={() => onOnlyUpdatesChange(!onlyUpdates)}
+            className={cn(
+              "inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-4 py-2 text-[13px] font-semibold tabular-nums transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#060a14]",
+              onlyUpdates
+                ? "border-amber-400/70 bg-amber-500 text-slate-950 shadow-[0_8px_22px_-6px_rgba(245,158,11,0.75)]"
+                : "border-amber-500/35 bg-amber-500/10 text-amber-300 hover:border-amber-400/60 hover:bg-amber-500/20 hover:text-amber-200",
+            )}
+          >
+            <ArrowUpCircle className="size-3.5" />
+            <span>Atualizações ({updatesCount})</span>
+          </button>
+        ) : null}
       </nav>
 
       <div className="flex flex-wrap items-center gap-2">

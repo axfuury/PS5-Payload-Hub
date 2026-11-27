@@ -3,6 +3,8 @@
 import { useRef, type KeyboardEvent, type PointerEvent } from "react";
 import {
   AlertTriangle,
+  ArrowUpCircle,
+  CheckCircle2,
   PackageSearch,
   RefreshCw,
   ShieldCheck,
@@ -10,6 +12,7 @@ import {
   ThumbsDown,
   ThumbsUp,
 } from "lucide-react";
+import type { PayloadInstallStatus } from "@/lib/installed-payloads";
 import { RepoAvatar } from "@/components/repo-avatar";
 import { VerifiedBadge } from "@/components/verified-badge";
 import { Badge } from "@/components/ui/badge";
@@ -31,6 +34,7 @@ interface PayloadGridProps {
   hasActiveFilters: boolean;
   myVotes: Record<string, "up" | "down">;
   votingRepoId: string | null;
+  installStatusBySlug?: Record<string, PayloadInstallStatus>;
   onSelectRepo: (canonicalSlug: string) => void;
   onVote: (repoId: RepositoryId, direction: "up" | "down") => void;
   onClearFilters: () => void;
@@ -83,6 +87,7 @@ export function PayloadGrid({
   hasActiveFilters,
   myVotes,
   votingRepoId,
+  installStatusBySlug,
   onSelectRepo,
   onVote,
   onClearFilters,
@@ -199,6 +204,7 @@ export function PayloadGrid({
         const activeVote = myVotes[repo._id];
         const extBadge = getAssetExtensionBadge(repo.latestAssetName);
         const isVoting = votingRepoId === repo._id;
+        const installStatus = installStatusBySlug?.[repo.canonicalSlug];
         const firmwareSummary =
           repo.firmwares.length > 0 && repo.firmwares[0] !== "Todos"
             ? `FW ${repo.firmwares.slice(0, 3).join(", ")}${repo.firmwares.length > 3 ? ` +${repo.firmwares.length - 3}` : ""}`
@@ -220,13 +226,26 @@ export function PayloadGrid({
               className="ps5-card-rim pointer-events-none absolute inset-0 z-20 rounded-2xl"
             />
             <div className="space-y-3">
-              <div>
+              <div className="flex items-center justify-between gap-2">
                 <Badge
                   variant="outline"
                   className="h-5 rounded-md border-slate-700/80 bg-slate-900/80 px-2 text-[10px] font-medium text-slate-300"
                 >
                   {getCategoryLabel(repo.category)}
                 </Badge>
+
+                {installStatus?.kind === "update_available" ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300 tabular-nums">
+                    <ArrowUpCircle className="size-3" />
+                    <span>Atualização</span>
+                  </span>
+                ) : installStatus?.kind === "up_to_date" ||
+                  installStatus?.kind === "installed_untracked" ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-300 tabular-nums">
+                    <CheckCircle2 className="size-3" />
+                    <span>Instalado</span>
+                  </span>
+                ) : null}
               </div>
 
               <div className="flex items-start gap-3">

@@ -1,8 +1,12 @@
 #include "sha256.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 typedef struct {
   uint32_t state[8];
@@ -142,6 +146,55 @@ void ps5_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]) {
     out_hex[i * 2 + 1] = hex_chars[digest[i] & 0x0f];
   }
   out_hex[64] = '\0';
+}
+
+int ps5_sha256_file_hex(const char *path, size_t max_bytes, char out_hex[65]) {
+  static const char hex_chars[] = "0123456789abcdef";
+  if (!path || !out_hex) return -1;
+  out_hex[0] = '\0';
+
+  int fd = open(path, O_RDONLY);
+  if (fd < 0) return -1;
+
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+      (uint64_t)st.st_size > (uint64_t)max_bytes) {
+    close(fd);
+    return -1;
+  }
+
+  sha256_ctx_t ctx;
+  sha256_init(&ctx);
+
+  uint8_t buf[8192];
+  size_t total = 0;
+  for (;;) {
+    ssize_t n = read(fd, buf, sizeof(buf));
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      close(fd);
+      return -1;
+    }
+    if (n == 0) break;
+    total += (size_t)n;
+    if (total > max_bytes) {
+      close(fd);
+      return -1;
+    }
+    sha256_update(&ctx, buf, (size_t)n);
+  }
+  close(fd);
+
+  if (total == 0) return -1;
+
+  uint8_t digest[32];
+  sha256_final(&ctx, digest);
+  for (size_t i = 0; i < 32; i++) {
+    out_hex[i * 2] = hex_chars[(digest[i] >> 4) & 0x0f];
+    out_hex[i * 2 + 1] = hex_chars[digest[i] & 0x0f];
+  }
+  out_hex[64] = '\0';
+  return 0;
 }
 
 int ps5_sha256_matches_hex(const uint8_t *data, size_t len, const char *expected_hex,

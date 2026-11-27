@@ -41,7 +41,7 @@
 #endif
 
 #ifndef APP_VERSION
-#define APP_VERSION "1.3.0"
+#define APP_VERSION "1.4.0"
 #endif
 
 #define HUB_LOCAL_PORT 9077
@@ -531,14 +531,95 @@ static enum MHD_Result send_json_response(struct MHD_Connection *conn, unsigned 
                               strlen(json), 1);
 }
 
-static enum MHD_Result handle_local_installed(struct MHD_Connection *conn) {
-  char *buf = malloc(16384);
-  if (!buf) {
-    return send_json_response(conn, 500, "{\"ok\":false,\"slots\":[]}");
+static int read_text_file_bounded(const char *path, char *out, size_t out_sz) {
+  if (!path || !out || out_sz < 2) return -1;
+  out[0] = '\0';
+
+  int fd = open(path, O_RDONLY);
+  if (fd < 0) return -1;
+
+  size_t off = 0;
+  while (off + 1 < out_sz) {
+    ssize_t n = read(fd, out + off, out_sz - 1 - off);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      close(fd);
+      out[0] = '\0';
+      return -1;
+    }
+    if (n == 0) break;
+    off += (size_t)n;
+  }
+  close(fd);
+  out[off] = '\0';
+  return off > 0 ? 0 : -1;
+}
+
+static int has_payload_binary_ext(const char *filename) {
+  size_t len = filename ? strlen(filename) : 0;
+  return len >= 4 && (strcasecmp(filename + len - 4, ".elf") == 0 ||
+                      strcasecmp(filename + len - 4, ".bin") == 0);
+}
+
+static int find_slot_binary(const char *slot_dir, char *out_name, size_t out_sz) {
+  if (!slot_dir || !out_name || out_sz < 2) return -1;
+  out_name[0] = '\0';
+
+  DIR *d = opendir(slot_dir);
+  if (!d) return -1;
+
+  struct dirent *ent;
+  while ((ent = readdir(d)) != NULL) {
+    if (ent->d_name[0] == '.') continue;
+    if (!has_payload_binary_ext(ent->d_name)) continue;
+
+    char full_path[1024];
+    if (snprintf(full_path, sizeof(full_path), "%s/%s", slot_dir, ent->d_name) >=
+        (int)sizeof(full_path)) {
+      continue;
+    }
+    struct stat st;
+    if (stat(full_path, &st) == 0 && S_ISREG(st.st_mode)) {
+      snprintf(out_name, out_sz, "%s", ent->d_name);
+      closedir(d);
+      return 0;
+    }
   }
 
-  size_t off = (size_t)snprintf(buf, 16384, "{\"ok\":true,\"slots\":[");
-  int first = 1;
+  closedir(d);
+  return -1;
+}
+
+static int qb_append_str(query_builder_t *qb, const char *str) {
+  if (!qb || !str) return -1;
+  size_t add = strlen(str);
+  if (qb->len + add + 1 > qb->cap) {
+    size_t next_cap = qb->cap;
+    while (next_cap < qb->len + add + 1) {
+      if (next_cap >= 262144u) return -1;
+      next_cap *= 2u;
+    }
+    char *nb = realloc(qb->buf, next_cap);
+    if (!nb) return -1;
+    qb->buf = nb;
+    qb->cap = next_cap;
+  }
+  memcpy(qb->buf + qb->len, str, add);
+  qb->len += add;
+  qb->buf[qb->len] = '\0';
+  return 0;
+}
+
+static enum MHD_Result handle_local_installed(struct MHD_Connection *conn) {
+  query_builder_t slots_qb = { .buf = malloc(4096), .len = 0, .cap = 4096, .first = 1 };
+  query_builder_t items_qb = { .buf = malloc(16384), .len = 0, .cap = 16384, .first = 1 };
+  if (!slots_qb.buf || !items_qb.buf) {
+    free(slots_qb.buf);
+    free(items_qb.buf);
+    return send_json_response(conn, 500, "{\"ok\":false,\"slots\":[],\"items\":[]}");
+  }
+  slots_qb.buf[0] = '\0';
+  items_qb.buf[0] = '\0';
 
   DIR *d = opendir(PLDMGR_LOCAL_DIR);
   if (d) {
@@ -546,23 +627,121 @@ static enum MHD_Result handle_local_installed(struct MHD_Connection *conn) {
     while ((ent = readdir(d)) != NULL) {
       if (ent->d_name[0] == '.') continue;
       char dir_path[512];
-      snprintf(dir_path, sizeof(dir_path), "%s/%s", PLDMGR_LOCAL_DIR, ent->d_name);
+      if (snprintf(dir_path, sizeof(dir_path), "%s/%s", PLDMGR_LOCAL_DIR, ent->d_name) >=
+          (int)sizeof(dir_path)) {
+        continue;
+      }
       struct stat st;
       if (stat(dir_path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
 
-      char escaped[256];
-      json_escape_str(ent->d_name, escaped, sizeof(escaped));
-      if (off + strlen(escaped) + 32 >= 16384) break;
-      int n = snprintf(buf + off, 16384 - off, "%s\"%s\"", first ? "" : ",", escaped);
-      if (n > 0) off += (size_t)n;
-      first = 0;
+      char slot_esc[256];
+      json_escape_str(ent->d_name, slot_esc, sizeof(slot_esc));
+
+      if (!slots_qb.first && qb_append_str(&slots_qb, ",") != 0) break;
+      if (qb_append_str(&slots_qb, "\"") != 0 ||
+          qb_append_str(&slots_qb, slot_esc) != 0 ||
+          qb_append_str(&slots_qb, "\"") != 0) {
+        break;
+      }
+      slots_qb.first = 0;
+
+      char hub_path[768];
+      char meta_path[768];
+      snprintf(hub_path, sizeof(hub_path), "%s/.hub.json", dir_path);
+      snprintf(meta_path, sizeof(meta_path), "%s/meta.json", dir_path);
+
+      char hub_raw[4096];
+      char meta_raw[4096];
+      int has_hub = (read_text_file_bounded(hub_path, hub_raw, sizeof(hub_raw)) == 0);
+      int has_meta = (read_text_file_bounded(meta_path, meta_raw, sizeof(meta_raw)) == 0);
+
+      char filename[256] = {0};
+      char sha256[80] = {0};
+      char version_tag[128] = {0};
+      char canonical_slug[192] = {0};
+      char origin_detail[1536] = {0};
+
+      if (has_hub) {
+        extract_json_string(hub_raw, "filename", filename, sizeof(filename));
+        extract_json_string(hub_raw, "sha256", sha256, sizeof(sha256));
+        extract_json_string(hub_raw, "versionTag", version_tag, sizeof(version_tag));
+        extract_json_string(hub_raw, "canonicalSlug", canonical_slug, sizeof(canonical_slug));
+      }
+      if (has_meta) {
+        if (!filename[0]) {
+          extract_json_string(meta_raw, "filename", filename, sizeof(filename));
+        }
+        extract_json_string(meta_raw, "origin_detail", origin_detail, sizeof(origin_detail));
+      }
+      if (!filename[0]) {
+        find_slot_binary(dir_path, filename, sizeof(filename));
+      }
+      if (!sha256[0] && filename[0]) {
+        char bin_path[1024];
+        if (snprintf(bin_path, sizeof(bin_path), "%s/%s", dir_path, filename) <
+            (int)sizeof(bin_path)) {
+          ps5_sha256_file_hex(bin_path, MAX_PAYLOAD_BYTES, sha256);
+        }
+      }
+
+      char item_json[6144];
+      size_t item_off = 0;
+      item_off += (size_t)snprintf(item_json + item_off, sizeof(item_json) - item_off,
+                                   "{\"slot\":\"%s\"", slot_esc);
+
+      if (filename[0] && item_off + 300 < sizeof(item_json)) {
+        char fn_esc[512];
+        json_escape_str(filename, fn_esc, sizeof(fn_esc));
+        item_off += (size_t)snprintf(item_json + item_off, sizeof(item_json) - item_off,
+                                     ",\"filename\":\"%s\"", fn_esc);
+      }
+      if (sha256[0] && item_off + 128 < sizeof(item_json)) {
+        char sha_esc[128];
+        json_escape_str(sha256, sha_esc, sizeof(sha_esc));
+        item_off += (size_t)snprintf(item_json + item_off, sizeof(item_json) - item_off,
+                                     ",\"sha256\":\"%s\"", sha_esc);
+      }
+      if (version_tag[0] && item_off + 200 < sizeof(item_json)) {
+        char tag_esc[256];
+        json_escape_str(version_tag, tag_esc, sizeof(tag_esc));
+        item_off += (size_t)snprintf(item_json + item_off, sizeof(item_json) - item_off,
+                                     ",\"versionTag\":\"%s\"", tag_esc);
+      }
+      if (canonical_slug[0] && item_off + 260 < sizeof(item_json)) {
+        char slug_esc[384];
+        json_escape_str(canonical_slug, slug_esc, sizeof(slug_esc));
+        item_off += (size_t)snprintf(item_json + item_off, sizeof(item_json) - item_off,
+                                     ",\"canonicalSlug\":\"%s\"", slug_esc);
+      }
+      if (origin_detail[0] && item_off + 1600 < sizeof(item_json)) {
+        char od_esc[2048];
+        json_escape_str(origin_detail, od_esc, sizeof(od_esc));
+        item_off += (size_t)snprintf(item_json + item_off, sizeof(item_json) - item_off,
+                                     ",\"originDetail\":\"%s\"", od_esc);
+      }
+      snprintf(item_json + item_off, sizeof(item_json) - item_off, "}");
+
+      if (!items_qb.first && qb_append_str(&items_qb, ",") != 0) break;
+      if (qb_append_str(&items_qb, item_json) != 0) break;
+      items_qb.first = 0;
     }
     closedir(d);
   }
 
-  snprintf(buf + off, 16384 - off, "]}");
-  return send_buffer_response(conn, 200, "application/json; charset=utf-8", "no-store", buf,
-                              strlen(buf), 0);
+  size_t total_sz = slots_qb.len + items_qb.len + 64u;
+  char *out_buf = malloc(total_sz);
+  if (!out_buf) {
+    free(slots_qb.buf);
+    free(items_qb.buf);
+    return send_json_response(conn, 500, "{\"ok\":false,\"slots\":[],\"items\":[]}");
+  }
+
+  snprintf(out_buf, total_sz, "{\"ok\":true,\"slots\":[%s],\"items\":[%s]}", slots_qb.buf,
+           items_qb.buf);
+  free(slots_qb.buf);
+  free(items_qb.buf);
+  return send_buffer_response(conn, 200, "application/json; charset=utf-8", "no-store", out_buf,
+                              strlen(out_buf), 0);
 }
 
 static enum MHD_Result handle_local_install(struct MHD_Connection *conn, const char *body) {
@@ -570,6 +749,8 @@ static enum MHD_Result handle_local_install(struct MHD_Connection *conn, const c
   char expected_sha[128];
   char req_name[128];
   char slot_name[128];
+  char version_tag[128];
+  char canonical_slug[192];
 
   if (extract_json_string(body, "url", url, sizeof(url)) != 0 || !is_allowed_payload_url(url)) {
     return send_json_response(conn, 400, "{\"ok\":false,\"error\":\"URL de payload invalida.\"}");
@@ -583,6 +764,12 @@ static enum MHD_Result handle_local_install(struct MHD_Connection *conn, const c
   }
   if (extract_json_string(body, "slotName", slot_name, sizeof(slot_name)) != 0) {
     slot_name[0] = '\0';
+  }
+  if (extract_json_string(body, "versionTag", version_tag, sizeof(version_tag)) != 0) {
+    version_tag[0] = '\0';
+  }
+  if (extract_json_string(body, "canonicalSlug", canonical_slug, sizeof(canonical_slug)) != 0) {
+    canonical_slug[0] = '\0';
   }
 
   char filename[128];
@@ -644,8 +831,10 @@ static enum MHD_Result handle_local_install(struct MHD_Connection *conn, const c
 
   char stage_payload[768];
   char stage_meta[768];
+  char stage_hub[768];
   snprintf(stage_payload, sizeof(stage_payload), "%s/%s", stage_dir, filename);
   snprintf(stage_meta, sizeof(stage_meta), "%s/meta.json", stage_dir);
+  snprintf(stage_hub, sizeof(stage_hub), "%s/.hub.json", stage_dir);
 
   time_t now = time(NULL);
   struct tm utc;
@@ -656,8 +845,12 @@ static enum MHD_Result handle_local_install(struct MHD_Connection *conn, const c
 
   char fn_esc[256];
   char url_esc[1536];
+  char tag_esc[256];
+  char slug_esc[384];
   json_escape_str(filename, fn_esc, sizeof(fn_esc));
   json_escape_str(url, url_esc, sizeof(url_esc));
+  json_escape_str(version_tag, tag_esc, sizeof(tag_esc));
+  json_escape_str(canonical_slug, slug_esc, sizeof(slug_esc));
 
   char meta_json[2048];
   snprintf(meta_json, sizeof(meta_json),
@@ -671,8 +864,20 @@ static enum MHD_Result handle_local_install(struct MHD_Connection *conn, const c
            "}\n",
            fn_esc, iso_now, url_esc);
 
+  char hub_json[2048];
+  snprintf(hub_json, sizeof(hub_json),
+           "{\n"
+           "  \"schema\": 1,\n"
+           "  \"canonicalSlug\": \"%s\",\n"
+           "  \"versionTag\": \"%s\",\n"
+           "  \"filename\": \"%s\",\n"
+           "  \"sha256\": \"%s\"\n"
+           "}\n",
+           slug_esc, tag_esc, fn_esc, actual_sha);
+
   if (write_file_mode(stage_payload, dl.body, dl.body_len, 0644) != 0 ||
-      write_file_mode(stage_meta, (const uint8_t *)meta_json, strlen(meta_json), 0644) != 0) {
+      write_file_mode(stage_meta, (const uint8_t *)meta_json, strlen(meta_json), 0644) != 0 ||
+      write_file_mode(stage_hub, (const uint8_t *)hub_json, strlen(hub_json), 0644) != 0) {
     remove_tree_recursive(stage_dir);
     ps5_http_response_free(&dl);
     return send_json_response(
