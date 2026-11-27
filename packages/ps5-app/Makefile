@@ -10,11 +10,14 @@ endif
 TITLE_ID    := PSHB00001
 APP_VERSION := $(shell tr -d '\r\n ' < VERSION)
 BIN         := PS5-Payload-Hub-v$(APP_VERSION).elf
-SRCS        := src/main.c
+SRCS        := src/main.c src/http_client.c src/sha256.c
 ASSETS      := assets/param.json assets/icon0.png VERSION
 
-CFLAGS      := -Os -Wall -Werror -ffunction-sections -fdata-sections -DTITLE_ID=\"$(TITLE_ID)\" -DAPP_VERSION=\"$(APP_VERSION)\"
-LDADD       := -lkernel_sys -lSceUserService -lSceIpmi -lSceAppInstUtil -Wl,--gc-sections
+MHD_CFLAGS  := $(shell $(PS5_PAYLOAD_SDK)/bin/prospero-pkg-config libmicrohttpd --cflags)
+MHD_LIBS    := $(shell $(PS5_PAYLOAD_SDK)/bin/prospero-pkg-config libmicrohttpd --libs)
+
+CFLAGS      := -Os -Wall -Werror -Isrc -ffunction-sections -fdata-sections $(MHD_CFLAGS) -DTITLE_ID=\"$(TITLE_ID)\" -DAPP_VERSION=\"$(APP_VERSION)\"
+LDADD       := -lkernel_sys -lSceUserService -lSceIpmi -lSceAppInstUtil -lSceNet -lSceSsl -lSceHttp -lpthread $(MHD_LIBS) -Wl,--gc-sections
 
 .PHONY: all clean install print-bin
 

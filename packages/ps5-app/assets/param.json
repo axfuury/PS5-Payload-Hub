@@ -1,7 +1,7 @@
 {
   "applicationCategoryType": 66048,
   "titleId": "PSHB00001",
-  "deeplinkUri": "https://ps-5-payload-hub.vercel.app/",
+  "deeplinkUri": "http://127.0.0.1:9077/",
   "localizedParameters": {
     "defaultLanguage": "en-US",
     "en-US": {

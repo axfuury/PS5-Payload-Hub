@@ -11,6 +11,9 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FolderDown,
+  Loader2,
+  Play,
   ShieldAlert,
   ShieldCheck,
   Star,
@@ -31,6 +34,12 @@ import {
   formatRelativeDate,
   getCategoryLabel,
 } from "@/lib/format";
+import {
+  executePayloadOnConsole,
+  isExecutablePayloadAsset,
+  savePayloadToManager,
+  usePs5ConsoleBridge,
+} from "@/lib/ps5-console-bridge";
 import { cn } from "@/lib/utils";
 import type { RepositoryId } from "@/lib/types";
 
@@ -82,8 +91,13 @@ function PayloadDetailContent({
   resolveDescription,
 }: Omit<PayloadDetailSheetProps, "slug"> & { slug: string }) {
   const detail = useQuery(api.repositories.getBySlug, { canonicalSlug: slug });
+  const consoleBridge = usePs5ConsoleBridge();
   const [copiedSha, setCopiedSha] = useState<string | null>(null);
   const [releasesExpanded, setReleasesExpanded] = useState(false);
+  const [consoleActionState, setConsoleActionState] = useState<{
+    key: string;
+    kind: "execute" | "install";
+  } | null>(null);
 
   if (detail === undefined) {
     return (
@@ -160,6 +174,39 @@ function PayloadDetailContent({
       toast.error("Não foi possível copiar o SHA-256.");
     }
   };
+
+  const handleConsoleAction = async (
+    kind: "execute" | "install",
+    asset: { key: string; url: string; sha256?: string; name?: string },
+  ) => {
+    setConsoleActionState({ key: asset.key, kind });
+    try {
+      if (kind === "execute") {
+        const res = await executePayloadOnConsole({
+          url: asset.url,
+          sha256: asset.sha256,
+          name: asset.name,
+        });
+        toast.success(`Executando ${res.name} no PS5.`);
+      } else {
+        const res = await savePayloadToManager({
+          url: asset.url,
+          sha256: asset.sha256,
+          name: asset.name,
+        });
+        toast.success(`Salvo no Payload Manager: ${res.name}.`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      toast.error(msg || "Falha ao comunicar com o console.");
+    } finally {
+      setConsoleActionState(null);
+    }
+  };
+
+  const primaryExecutable = isExecutablePayloadAsset(
+    repository.latestAssetName ?? repository.latestAssetUrl,
+  );
 
   const totalVotes = repository.upVotes + repository.downVotes;
   const approvalPercent =
@@ -350,15 +397,70 @@ function PayloadDetailContent({
           )}
 
           {repository.latestAssetUrl ? (
-            <a
-              href={repository.latestAssetUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-[#0070D1] px-5 text-sm font-semibold text-white shadow-[0_10px_24px_-8px_rgba(0,112,209,0.85)] transition-all hover:bg-[#1a84e0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
-            >
-              <Download className="size-4" />
-              <span>Baixar Payload</span>
-            </a>
+            consoleBridge.active && primaryExecutable ? (
+              <div className="flex flex-col gap-2.5 sm:flex-row">
+                <Button
+                  type="button"
+                  disabled={consoleActionState !== null}
+                  onClick={() =>
+                    handleConsoleAction("execute", {
+                      key: "primary",
+                      url: repository.latestAssetUrl!,
+                      sha256: repository.latestAssetSha256,
+                      name: repository.latestAssetName,
+                    })
+                  }
+                  className="min-h-[44px] flex-1 rounded-full bg-[#0070D1] px-5 text-sm font-semibold text-white shadow-[0_10px_24px_-8px_rgba(0,112,209,0.85)] transition-all hover:bg-[#1a84e0] focus-visible:ring-2 focus-visible:ring-sky-300"
+                >
+                  {consoleActionState?.key === "primary" && consoleActionState.kind === "execute" ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    <Play className="size-4 fill-current" />
+                  )}
+                  <span>
+                    {consoleActionState?.key === "primary" && consoleActionState.kind === "execute"
+                      ? "Enviando..."
+                      : "Executar no PS5"}
+                  </span>
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={consoleActionState !== null}
+                  onClick={() =>
+                    handleConsoleAction("install", {
+                      key: "primary",
+                      url: repository.latestAssetUrl!,
+                      sha256: repository.latestAssetSha256,
+                      name: repository.latestAssetName,
+                    })
+                  }
+                  className="min-h-[44px] flex-1 rounded-full border-slate-700 bg-slate-900 px-5 text-sm font-semibold text-slate-100 transition-all hover:border-sky-500/50 hover:bg-slate-800 focus-visible:ring-2 focus-visible:ring-sky-400"
+                >
+                  {consoleActionState?.key === "primary" && consoleActionState.kind === "install" ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    <FolderDown className="size-4" />
+                  )}
+                  <span>
+                    {consoleActionState?.key === "primary" && consoleActionState.kind === "install"
+                      ? "Salvando..."
+                      : "Salvar no Payload Manager"}
+                  </span>
+                </Button>
+              </div>
+            ) : (
+              <a
+                href={repository.latestAssetUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-[#0070D1] px-5 text-sm font-semibold text-white shadow-[0_10px_24px_-8px_rgba(0,112,209,0.85)] transition-all hover:bg-[#1a84e0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+              >
+                <Download className="size-4" />
+                <span>Baixar Payload</span>
+              </a>
+            )
           ) : null}
         </div>
 
@@ -463,15 +565,69 @@ function PayloadDetailContent({
                                   </Button>
                                 ) : null}
 
-                                <a
-                                  href={asset.downloadUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  aria-label={`Baixar ${asset.name}`}
-                                  className="inline-flex size-8 items-center justify-center rounded-full border border-slate-800 bg-slate-900 text-slate-200 transition-colors hover:border-sky-400/50 hover:bg-[#0070D1] hover:text-white"
-                                >
-                                  <Download className="size-3.5" />
-                                </a>
+                                {consoleBridge.active &&
+                                isExecutablePayloadAsset(asset.name, asset.kind) ? (
+                                  <>
+                                    <Button
+                                      type="button"
+                                      size="xs"
+                                      disabled={consoleActionState !== null}
+                                      onClick={() =>
+                                        handleConsoleAction("execute", {
+                                          key: asset._id,
+                                          url: asset.downloadUrl,
+                                          sha256: asset.sha256,
+                                          name: asset.name,
+                                        })
+                                      }
+                                      aria-label={`Executar ${asset.name} no PS5`}
+                                      className="h-8 rounded-full bg-[#0070D1] px-2.5 text-[11px] font-semibold text-white hover:bg-[#1a84e0]"
+                                    >
+                                      {consoleActionState?.key === asset._id &&
+                                      consoleActionState.kind === "execute" ? (
+                                        <Loader2 className="size-3 animate-spin" />
+                                      ) : (
+                                        <Play className="size-3 fill-current" />
+                                      )}
+                                      <span>Executar</span>
+                                    </Button>
+
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="xs"
+                                      disabled={consoleActionState !== null}
+                                      onClick={() =>
+                                        handleConsoleAction("install", {
+                                          key: asset._id,
+                                          url: asset.downloadUrl,
+                                          sha256: asset.sha256,
+                                          name: asset.name,
+                                        })
+                                      }
+                                      aria-label={`Salvar ${asset.name} no Payload Manager`}
+                                      className="h-8 rounded-full border-slate-700 bg-slate-900 px-2.5 text-[11px] font-medium text-slate-200 hover:border-sky-400/50 hover:bg-slate-800"
+                                    >
+                                      {consoleActionState?.key === asset._id &&
+                                      consoleActionState.kind === "install" ? (
+                                        <Loader2 className="size-3 animate-spin" />
+                                      ) : (
+                                        <FolderDown className="size-3" />
+                                      )}
+                                      <span>Salvar</span>
+                                    </Button>
+                                  </>
+                                ) : (
+                                  <a
+                                    href={asset.downloadUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    aria-label={`Baixar ${asset.name}`}
+                                    className="inline-flex size-8 items-center justify-center rounded-full border border-slate-800 bg-slate-900 text-slate-200 transition-colors hover:border-sky-400/50 hover:bg-[#0070D1] hover:text-white"
+                                  >
+                                    <Download className="size-3.5" />
+                                  </a>
+                                )}
                               </div>
                             </div>
                           ))}
