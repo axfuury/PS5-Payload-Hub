@@ -1,0 +1,20 @@
+{
+  "name": "@ps5-payload-hub/bridge",
+  "version": "0.1.0",
+  "description": "Local LAN bridge for PS5 Payload Hub: verifies SHA-256 checksums and streams .elf payloads to elfldr on port 9021.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/server.js",
+  "types": "./dist/server.d.ts",
+  "bin": {
+    "ps5-hub-bridge": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "tsc -p tsconfig.json && node dist/cli.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
