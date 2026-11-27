@@ -40,6 +40,45 @@ export function isExecutablePayloadAsset(name?: string, kind?: string): boolean 
   return lower.endsWith(".elf") || lower.endsWith(".bin");
 }
 
+const EXPLICIT_PS5_ASSET_RE = /(?:^|[-_.])ps5(?:[-_.]|$)/i;
+const EXPLICIT_PS4_ASSET_RE = /(?:^|[-_.])ps4(?:[-_.]|$)/i;
+const INSTALLER_WRAPPER_RE = /(?:^|[-_.])install(?:[-_.]|$)/i;
+
+/**
+ * Keeps only console-executable `.elf` and `.bin` release assets, prioritizes PS5 binaries,
+ * and hides explicit `-ps4` duplicates whenever a `-ps5` binary is in the same release.
+ */
+export function filterConsoleReleaseAssets<T extends { name: string; kind?: string }>(
+  assets: readonly T[],
+): T[] {
+  const executable = assets.filter((asset) => isExecutablePayloadAsset(asset.name, asset.kind));
+  if (executable.length === 0) return [];
+
+  const stripExt = (name: string) => name.replace(/\.(elf|bin)$/i, "");
+  const hasExplicitPs5 = executable.some((asset) => EXPLICIT_PS5_ASSET_RE.test(stripExt(asset.name)));
+
+  const filtered = hasExplicitPs5
+    ? executable.filter((asset) => {
+        const base = stripExt(asset.name);
+        return !EXPLICIT_PS4_ASSET_RE.test(base) || EXPLICIT_PS5_ASSET_RE.test(base);
+      })
+    : executable;
+
+  return [...filtered].sort((a, b) => {
+    const aBase = stripExt(a.name);
+    const bBase = stripExt(b.name);
+    const aPs5 = EXPLICIT_PS5_ASSET_RE.test(aBase) ? 0 : EXPLICIT_PS4_ASSET_RE.test(aBase) ? 2 : 1;
+    const bPs5 = EXPLICIT_PS5_ASSET_RE.test(bBase) ? 0 : EXPLICIT_PS4_ASSET_RE.test(bBase) ? 2 : 1;
+    if (aPs5 !== bPs5) return aPs5 - bPs5;
+
+    const aInst = INSTALLER_WRAPPER_RE.test(aBase) ? 1 : 0;
+    const bInst = INSTALLER_WRAPPER_RE.test(bBase) ? 1 : 0;
+    if (aInst !== bInst) return aInst - bInst;
+
+    return a.name.localeCompare(b.name);
+  });
+}
+
 export function computeSlotSlug(raw: string): string {
   const clean = raw
     .trim()

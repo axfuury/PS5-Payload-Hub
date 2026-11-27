@@ -36,6 +36,7 @@ import {
 } from "@/lib/format";
 import {
   computeSlotSlug,
+  filterConsoleReleaseAssets,
   installPayloadToManager,
   isExecutablePayloadAsset,
   usePs5ConsoleBridge,
@@ -475,7 +476,9 @@ function PayloadDetailContent({
             ) : (
               <div className="space-y-3 pt-1">
                 {releases.map((release) => {
-                  const relAssets = assetsByRelease.get(release._id) ?? [];
+                  const consoleAssets = filterConsoleReleaseAssets(
+                    assetsByRelease.get(release._id) ?? [],
+                  );
                   return (
                     <div
                       key={release._id}
@@ -500,15 +503,9 @@ function PayloadDetailContent({
                         </span>
                       </div>
 
-                      {release.notes.trim() ? (
-                        <p className="line-clamp-4 whitespace-pre-line text-xs leading-relaxed text-slate-400">
-                          {release.notes.trim()}
-                        </p>
-                      ) : null}
-
-                      {relAssets.length > 0 ? (
+                      {consoleAssets.length > 0 ? (
                         <div className="space-y-1.5 pt-1">
-                          {relAssets.map((asset) => (
+                          {consoleAssets.map((asset) => (
                             <div
                               key={asset._id}
                               className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-[#060a14]/80 px-3 py-2"

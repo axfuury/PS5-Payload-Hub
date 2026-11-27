@@ -3,6 +3,7 @@ import {
   computeSlotSlug,
   fetchConsoleBridgeStatus,
   fetchInstalledSlots,
+  filterConsoleReleaseAssets,
   installPayloadToManager,
   isExecutablePayloadAsset,
   isPs5ConsoleLocation,
@@ -93,5 +94,37 @@ describe("PS5 console store bridge client", () => {
           }),
       ),
     ).rejects.toThrow("SHA-256 divergente do esperado.");
+  });
+
+  it("filters release assets to PS5 .elf/.bin binaries only and suppresses explicit -ps4 when -ps5 exists", () => {
+    const filtered = filterConsoleReleaseAssets([
+      { name: "PS5Upload-12.6.42-win-x64-setup.exe", kind: "other" },
+      { name: "PS5Upload-12.6.42-android.apk", kind: "other" },
+      { name: "ps5upload-12.6.42.elf", kind: "elf" },
+      { name: "ps5upload-12.6.42.elf.sha256", kind: "other" },
+    ]);
+    expect(filtered.map((a) => a.name)).toEqual(["ps5upload-12.6.42.elf"]);
+
+    const ftpsrvFiltered = filterConsoleReleaseAssets([
+      { name: "ftpsrv-ps4.elf", kind: "elf" },
+      { name: "ftpsrv-ps5-install.elf", kind: "elf" },
+      { name: "ftpsrv-ps5.elf", kind: "elf" },
+    ]);
+    expect(ftpsrvFiltered.map((a) => a.name)).toEqual([
+      "ftpsrv-ps5.elf",
+      "ftpsrv-ps5-install.elf",
+    ]);
+
+    const etaFiltered = filterConsoleReleaseAssets([
+      { name: "etaHEN-2.5B.bin", kind: "bin" },
+      { name: "changelog.txt", kind: "other" },
+    ]);
+    expect(etaFiltered.map((a) => a.name)).toEqual(["etaHEN-2.5B.bin"]);
+
+    const ps4mountFiltered = filterConsoleReleaseAssets([
+      { name: "ps4mount.elf", kind: "elf" },
+      { name: "ps4mount.zip", kind: "archive" },
+    ]);
+    expect(ps4mountFiltered.map((a) => a.name)).toEqual(["ps4mount.elf"]);
   });
 });

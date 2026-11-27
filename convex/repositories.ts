@@ -362,10 +362,15 @@ export const getBySlug = query({
       .order("desc")
       .take(10);
 
-    const assets = await ctx.db
-      .query("releaseAssets")
-      .withIndex("by_repo", (q) => q.eq("repoId", repo._id))
-      .take(100);
+    const assetGroups = await Promise.all(
+      releases.map((rel) =>
+        ctx.db
+          .query("releaseAssets")
+          .withIndex("by_release", (q) => q.eq("releaseId", rel._id))
+          .take(50),
+      ),
+    );
+    const assets = assetGroups.flat();
 
     return {
       repository: {

@@ -268,7 +268,12 @@ describe("convex repositories & sync", () => {
     await t.mutation(internal.sync.seedDefaultSources, {});
 
     const statsBeforeSync = await t.query(api.repositories.getCatalogStats, {});
-    expect(statsBeforeSync.totalRepos).toBeGreaterThanOrEqual(7);
+    expect(statsBeforeSync.totalRepos).toBeGreaterThanOrEqual(8);
+
+    const fpsUnlocker = await t.query(api.repositories.getBySlug, {
+      canonicalSlug: "hsgod/ps5-fpsunlocker-gta6",
+    });
+    expect(fpsUnlocker?.repository.category).toBe("game_patches");
 
     const watchlist = await t.query(api.repositories.listBySlugs, {
       slugs: ["PS5-Payload-Dev/elfldr", "etaHEN/etaHEN", "nonexistent/repo"],

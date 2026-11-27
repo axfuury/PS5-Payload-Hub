@@ -15,7 +15,8 @@ import {
   classifyAssetKind,
   extractGitHubSlug,
   normalizeFirmwares,
-  type AssetKind,
+  resolveCuratedCategory,
+  selectPrimaryAsset,
   type Category,
 } from "./lib/normalize";
 import { computeRecommendation } from "./lib/scoring";
@@ -60,7 +61,7 @@ const CURATED_GITHUB_REPOS: readonly CuratedRepoSeed[] = [
   {
     slug: "etaHEN/etaHEN",
     displayName: "etaHEN",
-    category: "homebrew",
+    category: "loaders",
     description: "All-in-one homebrew enabler, toolbox, and kstuff host for PS5.",
   },
   {
@@ -75,15 +76,13 @@ const CURATED_GITHUB_REPOS: readonly CuratedRepoSeed[] = [
     category: "servers",
     description: "HTTP web server payload for hosting homebrew and files on PS5.",
   },
+  {
+    slug: "HSgod/ps5-fpsunlocker-gta6",
+    displayName: "ps5-fpsunlocker-gta6",
+    category: "game_patches",
+    description: "Unlock FPS on Grand Theft Auto VI for jailbroken PS5.",
+  },
 ];
-
-const ASSET_KIND_PRIORITY: Record<AssetKind, number> = {
-  elf: 0,
-  bin: 1,
-  patch: 2,
-  archive: 3,
-  other: 4,
-};
 
 async function upsertRepoAlias(
   ctx: MutationCtx,
@@ -254,19 +253,6 @@ function buildSearchText(parts: {
   ]
     .join(" ")
     .toLowerCase();
-}
-
-function selectPrimaryAsset<
-  T extends { kind: AssetKind; sha256?: string; sizeBytes: number; name: string },
->(assets: readonly T[]): T | undefined {
-  if (assets.length === 0) return undefined;
-  return [...assets].sort((a, b) => {
-    const kindDiff = ASSET_KIND_PRIORITY[a.kind] - ASSET_KIND_PRIORITY[b.kind];
-    if (kindDiff !== 0) return kindDiff;
-    const shaDiff = (b.sha256 ? 1 : 0) - (a.sha256 ? 1 : 0);
-    if (shaDiff !== 0) return shaDiff;
-    return a.name.localeCompare(b.name);
-  })[0];
 }
 
 async function seedDefaultsHelper(
@@ -693,6 +679,8 @@ export const getRepoForSync = internalQuery({
       _id: v.id("repositories"),
       canonicalSlug: v.string(),
       etag: v.optional(v.string()),
+      category: categoryValidator,
+      submittedBy: v.union(v.literal("seed"), v.literal("manifest"), v.literal("community")),
     }),
   ),
   handler: async (ctx, args) => {
@@ -702,6 +690,8 @@ export const getRepoForSync = internalQuery({
       _id: doc._id,
       canonicalSlug: doc.canonicalSlug,
       etag: doc.etag,
+      category: doc.category,
+      submittedBy: doc.submittedBy,
     };
   },
 });
@@ -1060,6 +1050,8 @@ export const syncSingleRepoById = internalAction({
       _id: Id<"repositories">;
       canonicalSlug: string;
       etag?: string;
+      category: Category;
+      submittedBy: "seed" | "manifest" | "community";
     } | null = await ctx.runQuery(internal.sync.getRepoForSync, {
       repoId: args.repoId,
     });
@@ -1101,8 +1093,16 @@ export const syncSingleRepoById = internalAction({
         return { status: "failed", error: result.message };
       }
 
+      const curatedCategory = resolveCuratedCategory(result.data.canonicalSlug);
+      const finalCategory =
+        curatedCategory ??
+        (repo.submittedBy === "community" && repo.category !== "other"
+          ? repo.category
+          : result.data.category);
+
       await ctx.runMutation(internal.sync.upsertSyncedRepo, {
         ...result.data,
+        category: finalCategory,
         sourceRepoId: args.repoId,
       });
       return { status: "synced" };

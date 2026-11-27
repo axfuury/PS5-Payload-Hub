@@ -74,17 +74,17 @@ export function FilterBar({
         >
           <SelectTrigger
             aria-label="Filtrar por firmware"
-            className="h-10 min-w-[118px] rounded-full border-slate-800/90 bg-[#0c1424] px-3.5 text-xs font-medium text-slate-200 tabular-nums focus-visible:ring-2 focus-visible:ring-sky-400"
+            className="h-10 data-[size=default]:h-10 min-w-[126px] rounded-full border-slate-800/90 bg-[#0c1424] px-4 text-xs font-semibold text-slate-200 tabular-nums transition-colors hover:border-sky-500/40 hover:bg-[#111c33] focus-visible:ring-2 focus-visible:ring-sky-400"
           >
             <span className="text-slate-400">FW:</span>
             <SelectValue>{firmware}</SelectValue>
           </SelectTrigger>
           <SelectContent
             align="end"
-            className="rounded-2xl border-slate-800 bg-[#0e172a] text-slate-100"
+            className="min-w-[152px]"
           >
             {FIRMWARE_FILTER_OPTIONS.map((fw) => (
-              <SelectItem key={fw} value={fw} className="rounded-xl text-xs tabular-nums">
+              <SelectItem key={fw} value={fw} className="text-xs tabular-nums">
                 {fw}
               </SelectItem>
             ))}
@@ -106,16 +106,16 @@ export function FilterBar({
         >
           <SelectTrigger
             aria-label="Ordenar catálogo"
-            className="h-10 min-w-[160px] rounded-full border-slate-800/90 bg-[#0c1424] px-3.5 text-xs font-medium text-slate-200 focus-visible:ring-2 focus-visible:ring-sky-400"
+            className="h-10 data-[size=default]:h-10 min-w-[168px] rounded-full border-slate-800/90 bg-[#0c1424] px-4 text-xs font-semibold text-slate-200 transition-colors hover:border-sky-500/40 hover:bg-[#111c33] focus-visible:ring-2 focus-visible:ring-sky-400"
           >
             <SelectValue>{currentSortLabel}</SelectValue>
           </SelectTrigger>
           <SelectContent
             align="end"
-            className="rounded-2xl border-slate-800 bg-[#0e172a] text-slate-100"
+            className="min-w-[196px]"
           >
             {SORT_OPTIONS.map((option) => (
-              <SelectItem key={option.value} value={option.value} className="rounded-xl text-xs">
+              <SelectItem key={option.value} value={option.value} className="text-xs">
                 {option.label}
               </SelectItem>
             ))}

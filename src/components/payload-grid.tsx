@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, type KeyboardEvent } from "react";
+import { useRef, type KeyboardEvent, type PointerEvent } from "react";
 import {
   AlertTriangle,
   PackageSearch,
@@ -90,6 +90,21 @@ export function PayloadGrid({
   resolveDescription,
 }: PayloadGridProps) {
   const gridRef = useRef<HTMLDivElement>(null);
+
+  const handleCardPointerMove = (event: PointerEvent<HTMLElement>) => {
+    if (event.pointerType !== "mouse") return;
+    const card = event.currentTarget;
+    const rect = card.getBoundingClientRect();
+    card.style.setProperty("--ps5-x", `${event.clientX - rect.left}px`);
+    card.style.setProperty("--ps5-y", `${event.clientY - rect.top}px`);
+  };
+
+  const handleCardPointerLeave = (event: PointerEvent<HTMLElement>) => {
+    if (event.pointerType !== "mouse") return;
+    const card = event.currentTarget;
+    card.style.removeProperty("--ps5-x");
+    card.style.removeProperty("--ps5-y");
+  };
 
   const handleCardKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     const key = event.key;
@@ -192,8 +207,18 @@ export function PayloadGrid({
         return (
           <article
             key={repo._id}
-            className="group relative flex flex-col justify-between gap-3.5 rounded-2xl border border-slate-800/80 bg-[#0c1424]/90 p-5 transition-all duration-150 hover:border-sky-500/45 hover:bg-[#101b30] hover:shadow-[0_14px_34px_-16px_rgba(0,112,209,0.5)] focus-within:border-sky-400 focus-within:bg-[#101b30] focus-within:shadow-[0_0_0_2px_rgba(56,189,248,0.3),0_18px_40px_-16px_rgba(0,112,209,0.6)]"
+            onPointerMove={handleCardPointerMove}
+            onPointerLeave={handleCardPointerLeave}
+            className="ps5-card group relative isolate flex flex-col justify-between gap-3.5 overflow-hidden rounded-2xl border border-slate-800/80 bg-[#0c1424]/90 p-5 transition-[border-color,background-color,box-shadow] duration-150 hover:border-sky-400/45 hover:bg-[#101b30] hover:shadow-[0_14px_34px_-16px_rgba(0,112,209,0.5)] focus-within:border-sky-400 focus-within:bg-[#101b30] focus-within:shadow-[0_0_0_2px_rgba(56,189,248,0.3),0_18px_40px_-16px_rgba(0,112,209,0.6)]"
           >
+            <span
+              aria-hidden="true"
+              className="ps5-card-sheen pointer-events-none absolute inset-0 -z-10 rounded-2xl"
+            />
+            <span
+              aria-hidden="true"
+              className="ps5-card-rim pointer-events-none absolute inset-0 z-20 rounded-2xl"
+            />
             <div className="space-y-3">
               <div>
                 <Badge

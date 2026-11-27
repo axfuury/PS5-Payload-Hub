@@ -146,7 +146,7 @@ export function SuggestRepoDialog({
                   }
                 }}
               >
-                <SelectTrigger className="h-9 w-full border-zinc-800 bg-zinc-900/70 text-xs text-zinc-100">
+                <SelectTrigger className="h-9 data-[size=default]:h-9 w-full border-zinc-800 bg-zinc-900/70 text-xs text-zinc-100">
                   <SelectValue>{categoryLabel}</SelectValue>
                 </SelectTrigger>
                 <SelectContent className="border-zinc-800 bg-zinc-900 text-zinc-100">

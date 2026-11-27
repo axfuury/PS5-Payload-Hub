@@ -4,6 +4,8 @@ import {
   extractGitHubSlug,
   normalizeCategory,
   normalizeFirmwares,
+  resolveCuratedCategory,
+  selectPrimaryAsset,
 } from "../lib/normalize";
 
 describe("extractGitHubSlug", () => {
@@ -32,9 +34,62 @@ describe("normalizeCategory", () => {
     expect(normalizeCategory("patch")).toBe("game_patches");
     expect(normalizeCategory("ELF Loader")).toBe("loaders");
     expect(normalizeCategory("FTP Server")).toBe("servers");
+    expect(normalizeCategory("Networking & Servers")).toBe("servers");
     expect(normalizeCategory("Tools & Utilities")).toBe("tools");
+    expect(normalizeCategory("Utilities & Tools")).toBe("tools");
     expect(normalizeCategory("Homebrew")).toBe("homebrew");
+    expect(normalizeCategory("System & Jailbreak")).toBe("loaders");
     expect(normalizeCategory("unknown-stuff")).toBe("other");
+  });
+
+  it("avoids false positives on file managers, backup mounters, exporters, and NTP utilities", () => {
+    expect(
+      normalizeCategory("ps5-web-file-manager A file manager for PS5 with a web UI."),
+    ).toBe("tools");
+    expect(
+      normalizeCategory("file-manager homebrew payload ps5 web-ui BFpilot Lightweight PS5 file manager"),
+    ).toBe("tools");
+    expect(
+      normalizeCategory(
+        "homebrew ps5 ps5upload Send games, apps and homebrew to a jailbroken PS5, and manage the console",
+      ),
+    ).toBe("tools");
+    expect(
+      normalizeCategory("homebrew ps5 ps5-dump-forge A toolkit for working with PS5 game dumps."),
+    ).toBe("tools");
+    expect(
+      normalizeCategory(
+        "ShadowMountPlus Automated background auto-mounter payload for jailbroken PS5 consoles. Detects, mounts, and installs game backups",
+      ),
+    ).toBe("tools");
+    expect(
+      normalizeCategory(
+        "homebrew ps5 ps5-jailbreak PS5Save USB save backup utility for jailbroken PS5",
+      ),
+    ).toBe("tools");
+    expect(
+      normalizeCategory(
+        "ps5-date-time-sync Standalone PS5 payload that automatically restores the system date and time using public NTP servers.",
+      ),
+    ).toBe("tools");
+    expect(
+      normalizeCategory(
+        "ps5-exporter Prometheus exporter payload for a jailbroken PS5: ShadowMountPlus game state on /metrics",
+      ),
+    ).toBe("servers");
+    expect(
+      normalizeCategory(
+        "ps5-fpsunlocker-gta6 Unlock FPS on Grand Theft Auto VI for jailbroken PS5",
+      ),
+    ).toBe("game_patches");
+  });
+
+  it("resolves curated category overrides by canonical slug", () => {
+    expect(resolveCuratedCategory("HSgod/ps5-fpsunlocker-gta6")).toBe("game_patches");
+    expect(resolveCuratedCategory("owendswang/ps5-web-file-manager")).toBe("tools");
+    expect(resolveCuratedCategory("marice/ps5-exporter")).toBe("servers");
+    expect(resolveCuratedCategory("itsplk/ps5-payload-manager")).toBe("homebrew");
+    expect(resolveCuratedCategory("unknown/custom-repo")).toBeUndefined();
   });
 });
 
@@ -56,5 +111,22 @@ describe("classifyAssetKind", () => {
     expect(classifyAssetKind("bloodborne-60fps.json")).toBe("patch");
     expect(classifyAssetKind("release.zip")).toBe("archive");
     expect(classifyAssetKind("README.txt")).toBe("other");
+  });
+});
+
+describe("selectPrimaryAsset", () => {
+  it("prefers ps5 ELF binaries over ps4 ELF binaries and installer wrappers", () => {
+    const picked = selectPrimaryAsset([
+      { name: "ftpsrv-ps4.elf", kind: "elf", sizeBytes: 100 },
+      { name: "ftpsrv-ps5-install.elf", kind: "elf", sizeBytes: 120 },
+      { name: "ftpsrv-ps5.elf", kind: "elf", sizeBytes: 95 },
+    ]);
+    expect(picked?.name).toBe("ftpsrv-ps5.elf");
+
+    const ps4mountPicked = selectPrimaryAsset([
+      { name: "ps4mount.elf", kind: "elf", sizeBytes: 100 },
+      { name: "source.zip", kind: "archive", sizeBytes: 200 },
+    ]);
+    expect(ps4mountPicked?.name).toBe("ps4mount.elf");
   });
 });

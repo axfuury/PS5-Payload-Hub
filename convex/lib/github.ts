@@ -5,6 +5,7 @@ import {
   extractGitHubSlug,
   normalizeCategory,
   normalizeFirmwares,
+  resolveCuratedCategory,
 } from "./normalize";
 
 export interface GitHubReleaseAssetInput {
@@ -484,7 +485,9 @@ export function parseManifestPayloadsJson(rawJson: unknown): ManifestRepoEntry[]
     const displayName = asString(item.name) ?? asString(item.title);
     const description = asString(item.description);
     const categoryRaw = asString(item.category);
-    const category = categoryRaw ? normalizeCategory(categoryRaw) : undefined;
+    const category =
+      resolveCuratedCategory(canonicalSlug) ??
+      (categoryRaw ? normalizeCategory(categoryRaw) : undefined);
 
     const rawFirmwares: string[] = [];
     if (Array.isArray(item.firmwares)) {
@@ -804,7 +807,9 @@ export async function fetchGitHubRepoAndReleases(
     });
   }
 
-  const category = normalizeCategory([...topics, displayName, description].join(" "));
+  const category =
+    resolveCuratedCategory(actualCanonicalSlug) ??
+    normalizeCategory([...topics, displayName, description].join(" "));
   const firmwares = normalizeFirmwares(extractFirmwareHints(firmwareTextParts.join("\n")));
 
   return {

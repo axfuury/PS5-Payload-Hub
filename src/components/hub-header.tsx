@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { Gamepad2, Languages, Loader2, Search, X } from "lucide-react";
+import { Gamepad2, Loader2, Search, X } from "lucide-react";
+import { CountryFlag } from "@/components/country-flag";
 import {
   Select,
   SelectContent,
@@ -82,8 +83,8 @@ export function HubHeader({
           </div>
         </div>
 
-        <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-center md:max-w-xl">
-          <div className="relative flex-1">
+        <div className="flex w-full items-center gap-2 md:max-w-xl">
+          <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute top-1/2 left-4 size-4 -translate-y-1/2 text-slate-400" />
             <input
               ref={searchInputRef}
@@ -119,23 +120,30 @@ export function HubHeader({
             }}
           >
             <SelectTrigger
-              aria-label="Idioma das descrições"
-              className="h-11 w-full shrink-0 rounded-full border-slate-800/90 bg-[#0c1424] px-3.5 text-xs font-medium text-slate-200 transition-colors hover:border-sky-500/40 focus-visible:ring-2 focus-visible:ring-sky-400 sm:w-[156px]"
+              aria-label={`Idioma das descrições: ${currentLangLabel}`}
+              title={`Idioma das descrições: ${currentLangLabel}`}
+              className="h-11 data-[size=default]:h-11 w-auto shrink-0 rounded-full border-slate-800/90 bg-[#0c1424] px-3 text-slate-200 transition-colors hover:border-sky-500/40 focus-visible:ring-2 focus-visible:ring-sky-400"
             >
-              {isTranslating ? (
-                <Loader2 className="size-3.5 shrink-0 animate-spin text-sky-400" />
-              ) : (
-                <Languages className="size-3.5 shrink-0 text-sky-400" />
-              )}
-              <SelectValue>{currentLangLabel}</SelectValue>
+              <SelectValue className="flex-none items-center justify-center">
+                {isTranslating ? (
+                  <Loader2 className="size-5 shrink-0 animate-spin text-sky-400" />
+                ) : (
+                  <CountryFlag lang={descriptionLang} />
+                )}
+              </SelectValue>
             </SelectTrigger>
             <SelectContent
               align="end"
-              className="rounded-2xl border-slate-800 bg-[#0e172a] text-slate-100"
+              alignItemWithTrigger={false}
+              sideOffset={6}
+              className="min-w-[184px]"
             >
               {DESCRIPTION_LANGUAGE_OPTIONS.map((option) => (
-                <SelectItem key={option.value} value={option.value} className="rounded-xl text-xs">
-                  {option.label}
+                <SelectItem key={option.value} value={option.value} className="text-xs">
+                  <span className="inline-flex items-center gap-2.5">
+                    <CountryFlag lang={option.value} className="size-4" />
+                    <span>{option.label}</span>
+                  </span>
                 </SelectItem>
               ))}
             </SelectContent>
