@@ -1,0 +1,14 @@
+{
+  "titleId": "PSHB00001",
+  "applicationCategoryType": 65536,
+  "deeplinkUri": "https://ps-5-payload-hub.vercel.app/",
+  "localizedParameters": {
+    "defaultLanguage": "en-US",
+    "en-US": {
+      "titleName": "PS5 Payload Hub"
+    },
+    "pt-BR": {
+      "titleName": "PS5 Payload Hub"
+    }
+  }
+}

@@ -1,0 +1,43 @@
+name: Release PS5 ELF
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  release-elf:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install PS5 Payload SDK
+        run: |
+          wget -q https://github.com/ps5-payload-dev/pacbrew-repo/releases/latest/download/ps5-payload-dev.tar.gz
+          sudo tar xf ps5-payload-dev.tar.gz -C /
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build ps5-payload-hub.elf
+        working-directory: packages/ps5-app
+        run: |
+          make clean all PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
+          sha256sum ps5-payload-hub.elf > ps5-payload-hub.elf.sha256
+          cat ps5-payload-hub.elf.sha256
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          name: "PS5 Payload Hub Launcher (${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }})"
+          files: |
+            packages/ps5-app/ps5-payload-hub.elf
+            packages/ps5-app/ps5-payload-hub.elf.sha256
