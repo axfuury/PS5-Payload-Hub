@@ -50,29 +50,31 @@ export function FilterBar({
     SORT_OPTIONS.find((option) => option.value === sortBy)?.label ?? "Recomendados";
 
   return (
-    <section
-      aria-label="Filtros do catálogo"
-      className="flex flex-col gap-3 border-b border-zinc-800/70 pb-4"
-    >
-      <div className="flex flex-wrap items-center gap-1.5">
-        {CATEGORY_FILTER_OPTIONS.map((option) => {
-          const active = category === option.value;
-          return (
-            <button
-              key={option.value}
-              type="button"
-              onClick={() => onCategoryChange(option.value)}
-              className={cn(
-                "min-h-[34px] rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors duration-150",
-                active
-                  ? "border-sky-500/40 bg-sky-500/15 text-sky-300"
-                  : "border-zinc-800 bg-zinc-900/50 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200",
-              )}
-            >
-              {option.label}
-            </button>
-          );
-        })}
+    <section aria-label="Filtros do catálogo" className="flex flex-col gap-3">
+      <div className="border-b border-zinc-800/80">
+        <nav
+          aria-label="Categorias"
+          className="-mb-px flex items-center gap-1 overflow-x-auto"
+        >
+          {CATEGORY_FILTER_OPTIONS.map((option) => {
+            const active = category === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                onClick={() => onCategoryChange(option.value)}
+                className={cn(
+                  "relative shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-[13px] font-medium transition-colors duration-150",
+                  active
+                    ? "border-zinc-100 text-zinc-100"
+                    : "border-transparent text-zinc-400 hover:text-zinc-200",
+                )}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </nav>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -82,7 +84,7 @@ export function FilterBar({
             onClick={() => onRecommendedOnlyChange(!recommendedOnly)}
             aria-pressed={recommendedOnly}
             className={cn(
-              "inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors duration-150",
+              "inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors duration-150",
               recommendedOnly
                 ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
                 : "border-zinc-800 bg-zinc-900/50 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200",
@@ -97,7 +99,7 @@ export function FilterBar({
             onClick={() => onWatchlistOnlyChange(!watchlistOnly)}
             aria-pressed={watchlistOnly}
             className={cn(
-              "inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors duration-150",
+              "inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors duration-150",
               watchlistOnly
                 ? "border-sky-500/40 bg-sky-500/15 text-sky-300"
                 : "border-zinc-800 bg-zinc-900/50 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200",
@@ -111,7 +113,7 @@ export function FilterBar({
               </span>
             ) : watchlistCount > 0 ? (
               <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
-                ({watchlistCount})
+                {watchlistCount}
               </span>
             ) : null}
           </button>
@@ -119,7 +121,6 @@ export function FilterBar({
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5">
-            <span className="text-xs text-zinc-500">Firmware</span>
             <Select
               value={firmware}
               onValueChange={(value) => {
@@ -130,8 +131,9 @@ export function FilterBar({
             >
               <SelectTrigger
                 aria-label="Filtrar por firmware"
-                className="h-8.5 min-w-[104px] border-zinc-800 bg-zinc-900/70 text-xs text-zinc-200 tabular-nums"
+                className="h-8 min-w-[106px] border-zinc-800 bg-zinc-900/60 text-xs text-zinc-300 tabular-nums"
               >
+                <span className="text-zinc-500">FW:</span>
                 <SelectValue>{firmware}</SelectValue>
               </SelectTrigger>
               <SelectContent align="end" className="border-zinc-800 bg-zinc-900 text-zinc-100">
@@ -145,7 +147,6 @@ export function FilterBar({
           </div>
 
           <div className="flex items-center gap-1.5">
-            <span className="text-xs text-zinc-500">Ordenar</span>
             <Select
               value={sortBy}
               onValueChange={(value) => {
@@ -161,7 +162,7 @@ export function FilterBar({
             >
               <SelectTrigger
                 aria-label="Ordenar catálogo"
-                className="h-8.5 min-w-[146px] border-zinc-800 bg-zinc-900/70 text-xs text-zinc-200"
+                className="h-8 min-w-[146px] border-zinc-800 bg-zinc-900/60 text-xs text-zinc-300"
               >
                 <SelectValue>{currentSortLabel}</SelectValue>
               </SelectTrigger>

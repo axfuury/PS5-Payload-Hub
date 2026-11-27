@@ -1,124 +1,92 @@
 # PS5 Payload Hub
 
-[![Next.js](https://img.shields.io/badge/Next.js-16-000000?style=flat-square&logo=next.js&logoColor=white)](https://nextjs.org)
-[![Convex](https://img.shields.io/badge/Convex-Realtime-EE342F?style=flat-square)](https://convex.dev)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![License: MIT](https://img.shields.io/badge/License-MIT-22C55E?style=flat-square)](LICENSE)
+[![PS5 Homebrew](https://img.shields.io/badge/Platform-PlayStation%205-0070D1?style=flat-square&logo=playstation&logoColor=white)](#)
+[![Integrity](https://img.shields.io/badge/Checksum-SHA--256%20Verified-22C55E?style=flat-square)](#safety--privacy)
+[![Feed](https://img.shields.io/badge/Feed-Payload%20Manager%20Compatible-18181B?style=flat-square)](#option-2--connect-inside-ps5-payload-manager)
+[![License: MIT](https://img.shields.io/badge/License-MIT-71717A?style=flat-square)](LICENSE)
 
-**Discover, verify, and send PS5 payloads, game patches, and homebrew tools straight from GitHub releases — with real trust signals and zero guesswork.**
-
----
-
-## Why PS5 Payload Hub?
-
-Finding reliable jailbreak payloads (`.elf`), game patches, and utilities on GitHub is fragmented across scattered forks, outdated forum links, and unverified binaries. **PS5 Payload Hub** indexes GitHub repositories and `payloads.json` manifests into a single searchable catalog with release freshness, SHA-256 checksums, community voting without login, and a local LAN bridge that streams verified binaries directly to `elfldr` on your PlayStation 5.
+**Discover, verify, and send PS5 payloads, game patches, and homebrew tools in one place — with community ratings, automatic release tracking, and one-click LAN transfer to your console.**
 
 ---
 
-## Architecture
+## What is PS5 Payload Hub?
 
-```mermaid
-flowchart LR
-    GH["GitHub Repos & Releases"] -->|Cron Sync + ETag| HUB["Cloud Hub (Next.js + Convex)"]
-    MN["payloads.json Manifests"] -->|Canonical Slug Dedup| HUB
-    HUB -->|GET /api/payloads.json| PM["itsPLK/ps5-payload-manager"]
-    HUB -->|Download URL + SHA-256| BR["Local Bridge (127.0.0.1:47921)"]
-    BR -->|Fetch Release + Verify SHA-256| BR
-    BR -->|TCP Stream :9021| PS5["PS5 Console (elfldr)"]
-```
+Finding reliable PS5 payloads (`.elf`), 60 FPS game patches, and homebrew utilities usually means digging through scattered forum threads, outdated links, and dozens of separate repositories.
 
-- **Cloud Hub (`src/` + `convex/`):** Indexes repositories, tracks releases and assets, computes `Recomendado` scores, and serves a live catalog + `/api/payloads.json` feed.
-- **Local Bridge (`packages/bridge`):** Zero-dependency Node.js agent bound strictly to `127.0.0.1:47921`. Downloads release binaries from official GitHub hosts, verifies SHA-256 **before** opening a socket, and streams `.elf` payloads to `<PS5_LAN_IP>:9021`.
+**PS5 Payload Hub** brings them together into one clean, searchable catalog built for everyday PS5 homebrew users:
+
+- **Discover Hidden Gems:** Aggregates both well-known essentials and lesser-known community projects in one place.
+- **Recommended & Community Rated:** Highlights reliable releases based on project popularity, community thumbs-up/down votes, recent updates, and verified checksums — **no account or login required to vote**.
+- **Always Up to Date:** Tracks new releases automatically and lets you bookmark your favorite payloads so you can see immediately when a new version drops.
+- **Firmware Filtering:** Filter payloads by compatible PS5 firmware (`3.xx`, `4.03`, `4.50`, `4.51`, `5.xx`, or universal tools).
+- **Verified Before Launch:** Every entry links directly to its original author and displays SHA-256 checksums whenever provided.
 
 ---
 
-## Features
+## What You Can Find Here
 
-| Capability | Description |
+| Category | Examples |
 | :--- | :--- |
-| **`Recomendado` Trust Score** | Weighted ranking combining GitHub stars, community vote ratio, recent release activity, open-source status, and SHA-256 availability. |
-| **Anonymous Anti-Flood Voting** | Upvote/downvote without creating an account using a server-salted `voterHash`, `(repoId, voterHash)` uniqueness, and Convex rate limiting. |
-| **Pre-Flight SHA-256 Verification** | Local bridge validates the downloaded asset against the expected SHA-256 digest before touching your PS5 (`HTTP 422` on mismatch). |
-| **Release Update Alerts** | Watchlist tracking and release history per repository so you know immediately when a maintainer ships a new `.elf` or firmware fix. |
-| **Bidirectional `payloads.json` Feed** | Consumes community manifests (e.g. `itsPLK/ps5-payloads-mirror`) and exports `/api/payloads.json` compatible with `itsPLK/ps5-payload-manager`. |
-| **Local `elfldr :9021` Bridge** | Sends payloads over private LAN (`192.168.x.x`, `10.x.x.x`, `172.16–31.x.x`, `.local`) with a Readiness Gate verifying host reachability first. |
+| **Loaders** | Core ELF loaders and jailbreak daemons listening on port `9021` |
+| **Game Patches** | Frame-rate unlocks, cheats, and game enhancement patches |
+| **Servers** | FTP, Telnet/Shell, HTTP web servers, and kernel log viewers |
+| **Tools & Utilities** | Save backups, game dump toolkits, DNS helpers, and system tweaks |
+| **Homebrew** | Managers, launchers, and native PS5 homebrew apps |
 
 ---
 
-## Quickstart
+## How to Use
 
-### 1. Prerequisites
+### Option 1 — Browse & Download (PC or Phone)
 
-- **Node.js** `>= 22` (tested on `v24.x`)
-- A **Convex** deployment (`npx convex dev`)
+1. Open **PS5 Payload Hub** and search by name, author, or category.
+2. Select your PS5 firmware filter if needed.
+3. Click any payload card to inspect the latest version, release notes, and **SHA-256 checksum**.
+4. Click **Download Payload** (`Baixar Payload`) to save the official release file.
 
-### 2. Web Hub Setup
+### Option 2 — Connect Inside PS5 Payload Manager
 
-```bash
-git clone https://github.com/axfuury/PS5-Payload-Hub.git
-cd PS5-Payload-Hub
-npm install
-```
+Already using `itsPLK/ps5-payload-manager` directly on your console?
 
-Configure Convex environment variables on your deployment:
+1. Click **Feed JSON** in the top bar of PS5 Payload Hub to copy the live catalog feed URL.
+2. Add that URL as a **Custom Repository** inside PS5 Payload Manager.
+3. Browse and install payloads tracked by the Hub straight from your PS5.
 
-```bash
-npx convex env set GITHUB_TOKEN "ghp_your_personal_access_token"
-npx convex env set VOTER_HASH_SALT "replace_with_a_long_random_secret_salt"
-```
+### Option 3 — Send Directly to Your PS5 (One-Click LAN Transfer)
 
-Start Convex and the Next.js development server:
+Want to send `.elf` payloads straight from the Hub to your console over Wi-Fi or Ethernet?
 
-```bash
-npx convex dev
-npm run dev
-```
-
-Open [http://localhost:3000](http://localhost:3000).
-
-### 3. Running the Local Bridge (`@ps5-payload-hub/bridge`)
-
-The local bridge runs on your machine (on the same LAN as your PS5) so the web UI can safely verify checksums and stream `.elf` binaries to `elfldr` on port `9021`:
-
-```bash
-cd packages/bridge
-npm run build
-node dist/cli.js
-```
-
-Optional environment variables for the bridge:
-
-| Variable | Default | Purpose |
-| :--- | :--- | :--- |
-| `BRIDGE_PORT` | `47921` | Local HTTP port bound strictly on `127.0.0.1` |
-| `HUB_ORIGIN` | `—` | Custom web origin allowed in CORS alongside `localhost` and `*.vercel.app` |
-
-Endpoints exposed by the bridge:
-- `GET /health` — Bridge status and active port
-- `POST /test-ps5` — TCP reachability & latency check (`{ host, port? }`)
-- `POST /send-payload` — GitHub release download, SHA-256 check, and TCP transfer to `elfldr`
+1. **On your PS5:** Make sure your jailbreak and ELF loader (`elfldr`) are active on port `9021`.
+2. **On your PC (same home network):** Download this repository (or use a release build) and start the local bridge tool:
+   ```bash
+   node packages/bridge/dist/cli.js
+   ```
+   *(If running from source for the first time, run `npm install` and `npm --prefix packages/bridge run build` once.)*
+3. **In the Web Hub:** Click **Configure PS5** (`Configurar PS5`), enter your PS5's local IP address (e.g. `192.168.1.50`), and click **Test Connection**.
+4. Open any payload and click **Send to PS5** (`Enviar para PS5`) — the bridge downloads the official release, verifies its SHA-256 checksum automatically, and streams it directly to your console.
 
 ---
 
-## Security Notice
+## Safety & Privacy
 
-- **Origin Transparency:** Every indexed payload links directly to its upstream GitHub repository, release tag, release notes, and asset URL.
-- **Strict Network Boundaries:** The local bridge listens only on `127.0.0.1`, downloads exclusively from `github.com`, `objects.githubusercontent.com`, and `release-assets.githubusercontent.com` over HTTPS (max `100 MB`), and refuses to transmit to non-LAN/public IP addresses.
-- **SHA-256 Integrity:** When an expected SHA-256 digest is present, the bridge runs a timing-safe verification and aborts with `422` if a single byte differs — nothing is sent to the console.
-- **Privacy by Design:** No console MAC addresses, raw hardware IDs, or plaintext PS5 IP addresses are logged or stored on the backend. Anonymous voting uses a one-way salted `SHA-256` `voterHash`.
+- **Official Sources Only:** Every payload links back to its original author and official release file.
+- **Automatic Checksum Protection:** When sending payloads through the local bridge, the file's SHA-256 checksum is verified before anything is transferred to your PS5. If a single byte doesn't match, the transfer is blocked immediately.
+- **Stays on Your Home Network:** Your PS5's local IP address is saved only in your own browser and never leaves your local network.
+- **Zero Console Tracking:** No MAC addresses, console hardware IDs, accounts, or personal information are ever collected or stored.
 
 ---
 
-## Contributing
+## Suggest a Missing Payload or Contribute
 
-Contributions, repository suggestions, and manifest improvements are welcome!
+Know a great PS5 repository that isn't listed yet?
 
-1. Fork the repository and create a feature branch (`git checkout -b feat/my-improvement`).
-2. Keep tests green (`npm test`) and TypeScript strict (`npm run typecheck`).
-3. Open a Pull Request describing the problem solved and verification steps.
+- Use the **Suggest Repository** (`Sugerir Repositório`) button right inside the Hub to submit any public GitHub repository URL, or
+- Open an **Issue** or **Pull Request** here on GitHub to suggest curated sources, improvements, or bug fixes.
+
+If you find this project useful, consider leaving a **Star** on GitHub so more people in the PS5 homebrew community can discover it!
 
 ---
 
 <p align="center">
-  Built for the PS5 homebrew community · MIT License
+  Built for the PS5 homebrew community · <a href="LICENSE">MIT License</a>
 </p>

@@ -231,38 +231,40 @@ export function HubClient() {
         onCopyFeedSuccess={handleCopyFeedSuccess}
       />
 
-      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 px-4 py-5 sm:px-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800/80 bg-zinc-900/40 px-4 py-2.5 text-xs">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-zinc-400">
-            <span>
-              Catálogo:{" "}
-              <strong className="font-mono font-medium text-zinc-100 tabular-nums">
+      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 px-4 py-6 sm:px-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold tracking-tight text-zinc-100 sm:text-xl">
+              Repositórios & Payloads
+            </h2>
+            <p className="mt-0.5 text-xs text-zinc-400">
+              <span className="font-mono text-zinc-200 tabular-nums">
                 {stats ? stats.totalRepos : "—"}
-              </strong>
-            </span>
-            <span>
-              Recomendados:{" "}
-              <strong className="font-mono font-medium text-emerald-300 tabular-nums">
+              </span>{" "}
+              indexados
+              <span className="mx-1.5 text-zinc-700">·</span>
+              <span className="font-mono text-emerald-400 tabular-nums">
                 {stats ? stats.recommendedCount : "—"}
-              </strong>
-            </span>
-            <span>
-              Última sincronização:{" "}
-              <strong className="font-mono font-medium text-zinc-200 tabular-nums">
-                {stats?.lastSyncedAt ? formatRelativeDate(stats.lastSyncedAt) : "Aguardando"}
-              </strong>
-            </span>
+              </span>{" "}
+              recomendados
+              <span className="mx-1.5 text-zinc-700">·</span>
+              <span>
+                {stats?.lastSyncedAt
+                  ? `Atualizado ${formatRelativeDate(stats.lastSyncedAt)}`
+                  : "Sincronização inicial pendente"}
+              </span>
+            </p>
           </div>
 
           <Button
             type="button"
-            variant="outline"
-            size="xs"
+            variant="ghost"
+            size="sm"
             disabled={syncingCatalog}
             onClick={handleTriggerSync}
-            className="h-7 border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+            className="h-8 border border-zinc-800/80 bg-zinc-900/50 px-3 text-xs font-medium text-zinc-300 hover:border-zinc-700 hover:bg-zinc-900 hover:text-zinc-100"
           >
-            <RefreshCw className={cn("size-3", syncingCatalog && "animate-spin")} />
+            <RefreshCw className={cn("size-3.5", syncingCatalog && "animate-spin")} />
             <span>Sincronizar Catálogo</span>
           </Button>
         </div>
