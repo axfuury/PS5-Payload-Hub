@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
+        description: "Release tag (e.g. v1.1.0)"
         required: true
-        default: "v0.1.0"
+        default: "v1.1.0"
 
 permissions:
   contents: write
@@ -26,18 +26,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build ps5-payload-hub.elf
+      - name: Build versioned PS5 ELF
         working-directory: packages/ps5-app
         run: |
+          APP_VERSION="$(tr -d '\r\n ' < VERSION)"
+          BIN_NAME="PS5-Payload-Hub-v${APP_VERSION}.elf"
           make clean all PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
-          sha256sum ps5-payload-hub.elf > ps5-payload-hub.elf.sha256
-          cat ps5-payload-hub.elf.sha256
+          ls -lh "${BIN_NAME}"
+          sha256sum "${BIN_NAME}" > "${BIN_NAME}.sha256"
+          cat "${BIN_NAME}.sha256"
+          echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
+          echo "BIN_NAME=${BIN_NAME}" >> "$GITHUB_ENV"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          name: "PS5 Payload Hub Launcher (${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }})"
+          name: "PS5 Payload Hub v${{ env.APP_VERSION }}"
           files: |
-            packages/ps5-app/ps5-payload-hub.elf
-            packages/ps5-app/ps5-payload-hub.elf.sha256
+            packages/ps5-app/${{ env.BIN_NAME }}
+            packages/ps5-app/${{ env.BIN_NAME }}.sha256

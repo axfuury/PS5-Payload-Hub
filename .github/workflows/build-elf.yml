@@ -21,19 +21,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build ps5-payload-hub.elf
+      - name: Build versioned PS5 ELF
         working-directory: packages/ps5-app
         run: |
+          APP_VERSION="$(tr -d '\r\n ' < VERSION)"
+          BIN_NAME="PS5-Payload-Hub-v${APP_VERSION}.elf"
           make clean all PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
-          ls -lh ps5-payload-hub.elf
-          sha256sum ps5-payload-hub.elf > ps5-payload-hub.elf.sha256
-          cat ps5-payload-hub.elf.sha256
+          ls -lh "${BIN_NAME}"
+          sha256sum "${BIN_NAME}" > "${BIN_NAME}.sha256"
+          cat "${BIN_NAME}.sha256"
+          echo "BIN_NAME=${BIN_NAME}" >> "$GITHUB_ENV"
 
-      - name: Upload ELF artifact
+      - name: Upload ELF build artifact
         uses: actions/upload-artifact@v4
         with:
           name: ps5-payload-hub-elf
           path: |
-            packages/ps5-app/ps5-payload-hub.elf
-            packages/ps5-app/ps5-payload-hub.elf.sha256
+            packages/ps5-app/${{ env.BIN_NAME }}
+            packages/ps5-app/${{ env.BIN_NAME }}.sha256
           if-no-files-found: error
