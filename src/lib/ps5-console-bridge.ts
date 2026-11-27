@@ -1,23 +1,27 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 export interface ConsoleBridgeStatus {
   active: boolean;
   version?: string;
-  elfldrPort?: number;
   storageDir?: string;
+  installedSlots: string[];
+  refreshInstalledSlots: () => Promise<void>;
 }
 
 export interface ConsolePayloadRequest {
   url: string;
   sha256?: string;
   name?: string;
+  slotName?: string;
 }
 
-export interface ConsoleActionResponse {
+export interface ConsoleInstallResponse {
   ok: boolean;
-  action: "executed" | "installed";
+  action: "installed";
+  slotSlug?: string;
+  slotKey?: string;
   name: string;
   bytes?: number;
   path?: string;
@@ -36,9 +40,33 @@ export function isExecutablePayloadAsset(name?: string, kind?: string): boolean 
   return lower.endsWith(".elf") || lower.endsWith(".bin");
 }
 
+export function computeSlotSlug(raw: string): string {
+  const clean = raw
+    .trim()
+    .toLowerCase()
+    .replace(/\.(elf|bin)$/i, "");
+  let out = "";
+  let lastDash = true;
+  for (let i = 0; i < clean.length; i += 1) {
+    const ch = clean[i];
+    if (/[a-z0-9]/.test(ch)) {
+      out += ch;
+      lastDash = false;
+    } else if ((ch === "." || ch === "_") && out.length > 0 && !out.endsWith(".")) {
+      out += ch;
+      lastDash = false;
+    } else if (!lastDash) {
+      out += "-";
+      lastDash = true;
+    }
+  }
+  out = out.replace(/[-._]+$/g, "");
+  return out || "payload";
+}
+
 export async function fetchConsoleBridgeStatus(
   fetchFn: typeof fetch = globalThis.fetch,
-): Promise<ConsoleBridgeStatus> {
+): Promise<{ active: boolean; version?: string; storageDir?: string }> {
   try {
     const res = await fetchFn("/api/local/status", {
       method: "GET",
@@ -51,7 +79,6 @@ export async function fetchConsoleBridgeStatus(
       return {
         active: true,
         version: typeof data.version === "string" ? data.version : undefined,
-        elfldrPort: typeof data.elfldrPort === "number" ? data.elfldrPort : undefined,
         storageDir: typeof data.storageDir === "string" ? data.storageDir : undefined,
       };
     }
@@ -61,18 +88,38 @@ export async function fetchConsoleBridgeStatus(
   }
 }
 
-async function postConsoleAction(
-  endpoint: "/api/local/execute" | "/api/local/install",
+export async function fetchInstalledSlots(
+  fetchFn: typeof fetch = globalThis.fetch,
+): Promise<string[]> {
+  try {
+    const res = await fetchFn("/api/local/installed", {
+      method: "GET",
+      cache: "no-store",
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as Record<string, unknown>;
+    if (data.ok === true && Array.isArray(data.slots)) {
+      return data.slots.filter((s): s is string => typeof s === "string");
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+export async function installPayloadToManager(
   payload: ConsolePayloadRequest,
   fetchFn: typeof fetch = globalThis.fetch,
-): Promise<ConsoleActionResponse> {
-  const res = await fetchFn(endpoint, {
+): Promise<ConsoleInstallResponse> {
+  const res = await fetchFn("/api/local/install", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       url: payload.url,
       ...(payload.sha256 ? { sha256: payload.sha256 } : {}),
       ...(payload.name ? { name: payload.name } : {}),
+      ...(payload.slotName ? { slotName: payload.slotName } : {}),
     }),
     signal: AbortSignal.timeout(45_000),
   });
@@ -88,13 +135,15 @@ async function postConsoleAction(
     const message =
       parsed && typeof parsed.error === "string"
         ? parsed.error
-        : "Não foi possível completar a operação no console.";
+        : "Não foi possível instalar o payload no Payload Manager.";
     throw new Error(message);
   }
 
   return {
     ok: true,
-    action: parsed.action === "installed" ? "installed" : "executed",
+    action: "installed",
+    slotSlug: typeof parsed.slotSlug === "string" ? parsed.slotSlug : undefined,
+    slotKey: typeof parsed.slotKey === "string" ? parsed.slotKey : undefined,
     name: typeof parsed.name === "string" ? parsed.name : (payload.name ?? "payload.elf"),
     bytes: typeof parsed.bytes === "number" ? parsed.bytes : undefined,
     path: typeof parsed.path === "string" ? parsed.path : undefined,
@@ -102,22 +151,16 @@ async function postConsoleAction(
   };
 }
 
-export async function executePayloadOnConsole(
-  payload: ConsolePayloadRequest,
-  fetchFn: typeof fetch = globalThis.fetch,
-): Promise<ConsoleActionResponse> {
-  return await postConsoleAction("/api/local/execute", payload, fetchFn);
-}
-
-export async function savePayloadToManager(
-  payload: ConsolePayloadRequest,
-  fetchFn: typeof fetch = globalThis.fetch,
-): Promise<ConsoleActionResponse> {
-  return await postConsoleAction("/api/local/install", payload, fetchFn);
-}
-
 export function usePs5ConsoleBridge(): ConsoleBridgeStatus {
-  const [status, setStatus] = useState<ConsoleBridgeStatus>({ active: false });
+  const [active, setActive] = useState(false);
+  const [version, setVersion] = useState<string | undefined>(undefined);
+  const [storageDir, setStorageDir] = useState<string | undefined>(undefined);
+  const [installedSlots, setInstalledSlots] = useState<string[]>([]);
+
+  const refreshInstalledSlots = useCallback(async () => {
+    const slots = await fetchInstalledSlots();
+    setInstalledSlots(slots);
+  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined" || !isPs5ConsoleLocation(window.location)) {
@@ -125,9 +168,16 @@ export function usePs5ConsoleBridge(): ConsoleBridgeStatus {
     }
 
     let cancelled = false;
-    void fetchConsoleBridgeStatus().then((next) => {
-      if (!cancelled) {
-        setStatus(next);
+    void fetchConsoleBridgeStatus().then(async (next) => {
+      if (cancelled) return;
+      setActive(next.active);
+      setVersion(next.version);
+      setStorageDir(next.storageDir);
+      if (next.active) {
+        const slots = await fetchInstalledSlots();
+        if (!cancelled) {
+          setInstalledSlots(slots);
+        }
       }
     });
 
@@ -136,5 +186,11 @@ export function usePs5ConsoleBridge(): ConsoleBridgeStatus {
     };
   }, []);
 
-  return status;
+  return {
+    active,
+    version,
+    storageDir,
+    installedSlots,
+    refreshInstalledSlots,
+  };
 }

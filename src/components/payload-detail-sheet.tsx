@@ -7,13 +7,13 @@ import { Drawer } from "vaul";
 import {
   AlertCircle,
   Check,
+  CheckCircle2,
   ChevronDown,
   Copy,
   Download,
   ExternalLink,
   FolderDown,
   Loader2,
-  Play,
   ShieldAlert,
   ShieldCheck,
   Star,
@@ -35,9 +35,9 @@ import {
   getCategoryLabel,
 } from "@/lib/format";
 import {
-  executePayloadOnConsole,
+  computeSlotSlug,
+  installPayloadToManager,
   isExecutablePayloadAsset,
-  savePayloadToManager,
   usePs5ConsoleBridge,
 } from "@/lib/ps5-console-bridge";
 import { cn } from "@/lib/utils";
@@ -94,10 +94,7 @@ function PayloadDetailContent({
   const consoleBridge = usePs5ConsoleBridge();
   const [copiedSha, setCopiedSha] = useState<string | null>(null);
   const [releasesExpanded, setReleasesExpanded] = useState(false);
-  const [consoleActionState, setConsoleActionState] = useState<{
-    key: string;
-    kind: "execute" | "install";
-  } | null>(null);
+  const [installingKey, setInstallingKey] = useState<string | null>(null);
 
   if (detail === undefined) {
     return (
@@ -175,32 +172,31 @@ function PayloadDetailContent({
     }
   };
 
-  const handleConsoleAction = async (
-    kind: "execute" | "install",
-    asset: { key: string; url: string; sha256?: string; name?: string },
-  ) => {
-    setConsoleActionState({ key: asset.key, kind });
+  const repoSlotSlug = computeSlotSlug(repository.name || repository.displayName);
+  const isInstalledInManager =
+    consoleBridge.active && consoleBridge.installedSlots.includes(repoSlotSlug);
+
+  const handleInstallToManager = async (asset: {
+    key: string;
+    url: string;
+    sha256?: string;
+    name?: string;
+  }) => {
+    setInstallingKey(asset.key);
     try {
-      if (kind === "execute") {
-        const res = await executePayloadOnConsole({
-          url: asset.url,
-          sha256: asset.sha256,
-          name: asset.name,
-        });
-        toast.success(`Executando ${res.name} no PS5.`);
-      } else {
-        const res = await savePayloadToManager({
-          url: asset.url,
-          sha256: asset.sha256,
-          name: asset.name,
-        });
-        toast.success(`Salvo no Payload Manager: ${res.name}.`);
-      }
+      const res = await installPayloadToManager({
+        url: asset.url,
+        sha256: asset.sha256,
+        name: asset.name,
+        slotName: repository.name || repository.displayName,
+      });
+      await consoleBridge.refreshInstalledSlots();
+      toast.success(`Instalado no Payload Manager: ${res.name}.`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "";
-      toast.error(msg || "Falha ao comunicar com o console.");
+      toast.error(msg || "Falha ao instalar no Payload Manager.");
     } finally {
-      setConsoleActionState(null);
+      setInstallingKey(null);
     }
   };
 
@@ -398,55 +394,37 @@ function PayloadDetailContent({
 
           {repository.latestAssetUrl ? (
             consoleBridge.active && primaryExecutable ? (
-              <div className="flex flex-col gap-2.5 sm:flex-row">
+              <div className="space-y-2">
+                {isInstalledInManager ? (
+                  <div className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-300">
+                    <CheckCircle2 className="size-4 shrink-0" />
+                    <span>Presente no Payload Manager</span>
+                  </div>
+                ) : null}
                 <Button
                   type="button"
-                  disabled={consoleActionState !== null}
+                  disabled={installingKey !== null}
                   onClick={() =>
-                    handleConsoleAction("execute", {
+                    handleInstallToManager({
                       key: "primary",
                       url: repository.latestAssetUrl!,
                       sha256: repository.latestAssetSha256,
                       name: repository.latestAssetName,
                     })
                   }
-                  className="min-h-[44px] flex-1 rounded-full bg-[#0070D1] px-5 text-sm font-semibold text-white shadow-[0_10px_24px_-8px_rgba(0,112,209,0.85)] transition-all hover:bg-[#1a84e0] focus-visible:ring-2 focus-visible:ring-sky-300"
+                  className="min-h-[44px] w-full rounded-full bg-[#0070D1] px-5 text-sm font-semibold text-white shadow-[0_10px_24px_-8px_rgba(0,112,209,0.85)] transition-all hover:bg-[#1a84e0] focus-visible:ring-2 focus-visible:ring-sky-300"
                 >
-                  {consoleActionState?.key === "primary" && consoleActionState.kind === "execute" ? (
-                    <Loader2 className="size-4 animate-spin" />
-                  ) : (
-                    <Play className="size-4 fill-current" />
-                  )}
-                  <span>
-                    {consoleActionState?.key === "primary" && consoleActionState.kind === "execute"
-                      ? "Enviando..."
-                      : "Executar no PS5"}
-                  </span>
-                </Button>
-
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={consoleActionState !== null}
-                  onClick={() =>
-                    handleConsoleAction("install", {
-                      key: "primary",
-                      url: repository.latestAssetUrl!,
-                      sha256: repository.latestAssetSha256,
-                      name: repository.latestAssetName,
-                    })
-                  }
-                  className="min-h-[44px] flex-1 rounded-full border-slate-700 bg-slate-900 px-5 text-sm font-semibold text-slate-100 transition-all hover:border-sky-500/50 hover:bg-slate-800 focus-visible:ring-2 focus-visible:ring-sky-400"
-                >
-                  {consoleActionState?.key === "primary" && consoleActionState.kind === "install" ? (
+                  {installingKey === "primary" ? (
                     <Loader2 className="size-4 animate-spin" />
                   ) : (
                     <FolderDown className="size-4" />
                   )}
                   <span>
-                    {consoleActionState?.key === "primary" && consoleActionState.kind === "install"
-                      ? "Salvando..."
-                      : "Salvar no Payload Manager"}
+                    {installingKey === "primary"
+                      ? "Instalando..."
+                      : isInstalledInManager
+                        ? "Reinstalar / Atualizar no Payload Manager"
+                        : "Instalar no Payload Manager"}
                   </span>
                 </Button>
               </div>
@@ -567,56 +545,30 @@ function PayloadDetailContent({
 
                                 {consoleBridge.active &&
                                 isExecutablePayloadAsset(asset.name, asset.kind) ? (
-                                  <>
-                                    <Button
-                                      type="button"
-                                      size="xs"
-                                      disabled={consoleActionState !== null}
-                                      onClick={() =>
-                                        handleConsoleAction("execute", {
-                                          key: asset._id,
-                                          url: asset.downloadUrl,
-                                          sha256: asset.sha256,
-                                          name: asset.name,
-                                        })
-                                      }
-                                      aria-label={`Executar ${asset.name} no PS5`}
-                                      className="h-8 rounded-full bg-[#0070D1] px-2.5 text-[11px] font-semibold text-white hover:bg-[#1a84e0]"
-                                    >
-                                      {consoleActionState?.key === asset._id &&
-                                      consoleActionState.kind === "execute" ? (
-                                        <Loader2 className="size-3 animate-spin" />
-                                      ) : (
-                                        <Play className="size-3 fill-current" />
-                                      )}
-                                      <span>Executar</span>
-                                    </Button>
-
-                                    <Button
-                                      type="button"
-                                      variant="outline"
-                                      size="xs"
-                                      disabled={consoleActionState !== null}
-                                      onClick={() =>
-                                        handleConsoleAction("install", {
-                                          key: asset._id,
-                                          url: asset.downloadUrl,
-                                          sha256: asset.sha256,
-                                          name: asset.name,
-                                        })
-                                      }
-                                      aria-label={`Salvar ${asset.name} no Payload Manager`}
-                                      className="h-8 rounded-full border-slate-700 bg-slate-900 px-2.5 text-[11px] font-medium text-slate-200 hover:border-sky-400/50 hover:bg-slate-800"
-                                    >
-                                      {consoleActionState?.key === asset._id &&
-                                      consoleActionState.kind === "install" ? (
-                                        <Loader2 className="size-3 animate-spin" />
-                                      ) : (
-                                        <FolderDown className="size-3" />
-                                      )}
-                                      <span>Salvar</span>
-                                    </Button>
-                                  </>
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    disabled={installingKey !== null}
+                                    onClick={() =>
+                                      handleInstallToManager({
+                                        key: asset._id,
+                                        url: asset.downloadUrl,
+                                        sha256: asset.sha256,
+                                        name: asset.name,
+                                      })
+                                    }
+                                    aria-label={`Instalar ${asset.name} no Payload Manager`}
+                                    className="h-8 rounded-full bg-[#0070D1] px-3 text-[11px] font-semibold text-white hover:bg-[#1a84e0]"
+                                  >
+                                    {installingKey === asset._id ? (
+                                      <Loader2 className="size-3 animate-spin" />
+                                    ) : (
+                                      <FolderDown className="size-3" />
+                                    )}
+                                    <span>
+                                      {installingKey === asset._id ? "Instalando..." : "Instalar"}
+                                    </span>
+                                  </Button>
                                 ) : (
                                   <a
                                     href={asset.downloadUrl}

@@ -1,22 +1,21 @@
 /*
- * PS5 Payload Hub — Local Console Bridge & App Daemon (127.0.0.1:9077)
+ * PS5 Payload Hub — Local Console Store Daemon (127.0.0.1:9077)
  *
  * - Installs/updates the PSHB00001 Media shortcut pointing to http://127.0.0.1:9077/
- * - Serves a same-origin HTTP bridge for executing ELF/BIN payloads via 127.0.0.1:9021
- *   and saving payloads directly into /data/pldmgr/payloads/ with SHA-256 verification
- * - Reverse-proxies GET/HEAD requests to https://ps-5-payload-hub.vercel.app so the
- *   UI, catalog, logos, and translation stay continuously updated without rebuilding.
+ * - Reverse-proxies GET/HEAD requests to https://ps-5-payload-hub.vercel.app
+ * - Downloads payloads over HTTPS, verifies SHA-256 + ELF magic, and atomically
+ *   installs them as native slots inside /data/pldmgr/payloads/local/<slug>/
+ *   so they appear directly in PS5 Payload Manager's main payload menu.
  */
 
 #include <arpa/inet.h>
 #include <ctype.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <microhttpd.h>
 #include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -42,14 +41,14 @@
 #endif
 
 #ifndef APP_VERSION
-#define APP_VERSION "1.2.0"
+#define APP_VERSION "1.3.0"
 #endif
 
 #define HUB_LOCAL_PORT 9077
-#define ELFLDR_PORT 9021
 #define UPSTREAM_ORIGIN "https://ps-5-payload-hub.vercel.app"
 #define PLDMGR_DIR "/data/pldmgr"
 #define PLDMGR_PAYLOADS_DIR "/data/pldmgr/payloads"
+#define PLDMGR_LOCAL_DIR "/data/pldmgr/payloads/local"
 #define MAX_JSON_BODY 4096u
 #define MAX_PROXY_BYTES (16u * 1024u * 1024u)
 #define MAX_PAYLOAD_BYTES (64u * 1024u * 1024u)
@@ -122,7 +121,7 @@ static pid_t find_existing_pid(const char *proc_name) {
   if (!buf) return -1;
 
   if (sysctl(mib, 4, buf, &buf_size, NULL, 0) == 0) {
-    for (uint8_t *ptr = buf; ptr + 450 < buf + buf_size;) {
+    for (uint8_t *ptr = buf; ptr + 464 <= buf + buf_size;) {
       int ki_structsize = *(int *)ptr;
       if (ki_structsize <= 0 || ptr + ki_structsize > buf + buf_size) break;
       pid_t ki_pid = *(pid_t *)(ptr + 72);
@@ -147,7 +146,34 @@ static int ensure_dir(const char *path) {
   return 0;
 }
 
-static int write_file_atomic_mode(const char *path, const uint8_t *data, size_t size, mode_t mode) {
+static int remove_tree_recursive(const char *path) {
+  struct stat st;
+  if (lstat(path, &st) != 0) {
+    return errno == ENOENT ? 0 : -1;
+  }
+  if (!S_ISDIR(st.st_mode)) {
+    return unlink(path);
+  }
+
+  DIR *d = opendir(path);
+  if (!d) return -1;
+
+  int rc = 0;
+  struct dirent *ent;
+  while ((ent = readdir(d)) != NULL) {
+    if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+    char child[1024];
+    if (snprintf(child, sizeof(child), "%s/%s", path, ent->d_name) >= (int)sizeof(child) ||
+        remove_tree_recursive(child) != 0) {
+      rc = -1;
+      break;
+    }
+  }
+  if (closedir(d) != 0) rc = -1;
+  return rc != 0 ? rc : rmdir(path);
+}
+
+static int write_file_mode(const char *path, const uint8_t *data, size_t size, mode_t mode) {
   int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
   if (fd < 0) return -1;
 
@@ -166,6 +192,12 @@ static int write_file_atomic_mode(const char *path, const uint8_t *data, size_t 
       return -1;
     }
     offset += (size_t)written;
+  }
+
+  if (fsync(fd) != 0 && errno != EINVAL && errno != ENOTSUP) {
+    close(fd);
+    unlink(path);
+    return -1;
   }
 
   if (close(fd) != 0) {
@@ -252,8 +284,8 @@ static void install_or_update_shortcut(void) {
   sceAppInstUtilAppUnInstall(TITLE_ID);
 
   if (ensure_dir(app_dir) != 0 || ensure_dir(sys_dir) != 0 ||
-      write_file_atomic_mode(param_path, param_json, param_json_size, 0644) != 0 ||
-      write_file_atomic_mode(icon_path, icon0_png, icon0_png_size, 0644) != 0) {
+      write_file_mode(param_path, param_json, param_json_size, 0644) != 0 ||
+      write_file_mode(icon_path, icon0_png, icon0_png_size, 0644) != 0) {
     notify_ps5("PS5 Payload Hub: falha ao gravar arquivos do atalho");
     sceAppInstUtilTerminate();
     if (user_init == 0) sceUserServiceTerminate();
@@ -327,6 +359,33 @@ static int extract_json_string(const char *json, const char *key, char *out, siz
   return -1;
 }
 
+static void json_escape_str(const char *src, char *dst, size_t dst_sz) {
+  size_t out = 0;
+  if (!src) src = "";
+  for (size_t i = 0; src[i] && out + 7 < dst_sz; i++) {
+    unsigned char c = (unsigned char)src[i];
+    if (c == '"' || c == '\\') {
+      dst[out++] = '\\';
+      dst[out++] = (char)c;
+    } else if (c == '\n') {
+      dst[out++] = '\\';
+      dst[out++] = 'n';
+    } else if (c == '\r') {
+      dst[out++] = '\\';
+      dst[out++] = 'r';
+    } else if (c == '\t') {
+      dst[out++] = '\\';
+      dst[out++] = 't';
+    } else if (c < 0x20u) {
+      int n = snprintf(dst + out, dst_sz - out, "\\u%04x", c);
+      if (n > 0) out += (size_t)n;
+    } else {
+      dst[out++] = (char)c;
+    }
+  }
+  dst[out] = '\0';
+}
+
 static void sanitize_payload_filename(const char *requested_name, const char *url, char *out,
                                       size_t out_sz) {
   const char *raw = requested_name && requested_name[0] ? requested_name : NULL;
@@ -370,6 +429,71 @@ static void sanitize_payload_filename(const char *requested_name, const char *ur
   }
 }
 
+/* Matches ps5-payload-manager slot_slug/slot_local_key directory naming */
+static void compute_slot_slug(const char *slot_name, const char *filename, char *out_slug,
+                              size_t out_sz) {
+  char work[128];
+  const char *source = (slot_name && slot_name[0]) ? slot_name : filename;
+  snprintf(work, sizeof(work), "%s", source ? source : "payload");
+
+  char *dot = strrchr(work, '.');
+  if (dot && (strcasecmp(dot, ".elf") == 0 || strcasecmp(dot, ".bin") == 0)) {
+    *dot = '\0';
+  }
+
+  if (!slot_name || !slot_name[0]) {
+    size_t wlen = strlen(work);
+    for (size_t i = 0; i < wlen; i++) {
+      char sep = work[i];
+      if (sep == '_' || sep == '-' || sep == '.' || sep == ' ') {
+        size_t next = i + 1;
+        if (next < wlen && (work[next] == 'v' || work[next] == 'V')) next++;
+        if (next < wlen && isdigit((unsigned char)work[next])) {
+          work[i] = '\0';
+          break;
+        }
+      }
+    }
+
+    wlen = strlen(work);
+    if (wlen >= 4) {
+      char sep = work[wlen - 4];
+      if ((sep == '-' || sep == '_' || sep == '.' || sep == ' ') &&
+          tolower((unsigned char)work[wlen - 3]) == 'p' &&
+          tolower((unsigned char)work[wlen - 2]) == 's' &&
+          (work[wlen - 1] == '4' || work[wlen - 1] == '5')) {
+        work[wlen - 4] = '\0';
+      }
+    }
+  }
+
+  size_t out_idx = 0;
+  int last_dash = 1;
+  for (size_t i = 0; work[i] != '\0' && out_idx + 1 < out_sz; i++) {
+    unsigned char c = (unsigned char)work[i];
+    if (isalnum(c)) {
+      out_slug[out_idx++] = (char)tolower(c);
+      last_dash = 0;
+    } else if ((c == '.' || c == '_') && out_idx > 0 && out_slug[out_idx - 1] != '.') {
+      out_slug[out_idx++] = (char)c;
+      last_dash = 0;
+    } else if (!last_dash) {
+      out_slug[out_idx++] = '-';
+      last_dash = 1;
+    }
+  }
+
+  while (out_idx > 0 && (out_slug[out_idx - 1] == '-' || out_slug[out_idx - 1] == '.' ||
+                         out_slug[out_idx - 1] == '_')) {
+    out_idx--;
+  }
+  out_slug[out_idx] = '\0';
+
+  if (out_idx == 0) {
+    snprintf(out_slug, out_sz, "payload");
+  }
+}
+
 static int has_elf_extension(const char *filename) {
   size_t len = strlen(filename);
   return len >= 4 && strcasecmp(filename + len - 4, ".elf") == 0;
@@ -377,49 +501,6 @@ static int has_elf_extension(const char *filename) {
 
 static int is_valid_elf_magic(const uint8_t *data, size_t len) {
   return len >= 64 && data[0] == 0x7f && data[1] == 'E' && data[2] == 'L' && data[3] == 'F';
-}
-
-static int send_to_elfldr(const uint8_t *data, size_t len) {
-  int sock = socket(AF_INET, SOCK_STREAM, 0);
-  if (sock < 0) return -1;
-
-  struct timeval tv = {15, 0};
-  setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-  setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-
-  struct sockaddr_in addr;
-  memset(&addr, 0, sizeof(addr));
-  addr.sin_family = AF_INET;
-  addr.sin_port = htons(ELFLDR_PORT);
-  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-
-  if (connect(sock, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-    close(sock);
-    return -1;
-  }
-
-  size_t offset = 0;
-  while (offset < len) {
-#ifdef MSG_NOSIGNAL
-    int flags = MSG_NOSIGNAL;
-#else
-    int flags = 0;
-#endif
-    ssize_t sent = send(sock, data + offset, len - offset, flags);
-    if (sent < 0) {
-      if (errno == EINTR) continue;
-      close(sock);
-      return -1;
-    }
-    if (sent == 0) {
-      close(sock);
-      return -1;
-    }
-    offset += (size_t)sent;
-  }
-
-  close(sock);
-  return 0;
 }
 
 static enum MHD_Result send_buffer_response(struct MHD_Connection *conn, unsigned int status,
@@ -450,11 +531,45 @@ static enum MHD_Result send_json_response(struct MHD_Connection *conn, unsigned 
                               strlen(json), 1);
 }
 
-static enum MHD_Result handle_local_action(struct MHD_Connection *conn, const char *body,
-                                           int execute_mode) {
+static enum MHD_Result handle_local_installed(struct MHD_Connection *conn) {
+  char *buf = malloc(16384);
+  if (!buf) {
+    return send_json_response(conn, 500, "{\"ok\":false,\"slots\":[]}");
+  }
+
+  size_t off = (size_t)snprintf(buf, 16384, "{\"ok\":true,\"slots\":[");
+  int first = 1;
+
+  DIR *d = opendir(PLDMGR_LOCAL_DIR);
+  if (d) {
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+      if (ent->d_name[0] == '.') continue;
+      char dir_path[512];
+      snprintf(dir_path, sizeof(dir_path), "%s/%s", PLDMGR_LOCAL_DIR, ent->d_name);
+      struct stat st;
+      if (stat(dir_path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+
+      char escaped[256];
+      json_escape_str(ent->d_name, escaped, sizeof(escaped));
+      if (off + strlen(escaped) + 32 >= 16384) break;
+      int n = snprintf(buf + off, 16384 - off, "%s\"%s\"", first ? "" : ",", escaped);
+      if (n > 0) off += (size_t)n;
+      first = 0;
+    }
+    closedir(d);
+  }
+
+  snprintf(buf + off, 16384 - off, "]}");
+  return send_buffer_response(conn, 200, "application/json; charset=utf-8", "no-store", buf,
+                              strlen(buf), 0);
+}
+
+static enum MHD_Result handle_local_install(struct MHD_Connection *conn, const char *body) {
   char url[1536];
   char expected_sha[128];
   char req_name[128];
+  char slot_name[128];
 
   if (extract_json_string(body, "url", url, sizeof(url)) != 0 || !is_allowed_payload_url(url)) {
     return send_json_response(conn, 400, "{\"ok\":false,\"error\":\"URL de payload invalida.\"}");
@@ -466,9 +581,15 @@ static enum MHD_Result handle_local_action(struct MHD_Connection *conn, const ch
   if (extract_json_string(body, "name", req_name, sizeof(req_name)) != 0) {
     req_name[0] = '\0';
   }
+  if (extract_json_string(body, "slotName", slot_name, sizeof(slot_name)) != 0) {
+    slot_name[0] = '\0';
+  }
 
   char filename[128];
   sanitize_payload_filename(req_name, url, filename, sizeof(filename));
+
+  char slot_slug[96];
+  compute_slot_slug(slot_name, filename, slot_slug, sizeof(slot_slug));
 
   ps5_http_response_t dl;
   if (ps5_http_get(url, "*/*", MAX_PAYLOAD_BYTES, &dl) != 0 || dl.status_code != 200 ||
@@ -498,51 +619,99 @@ static enum MHD_Result handle_local_action(struct MHD_Connection *conn, const ch
         conn, 422, "{\"ok\":false,\"error\":\"Arquivo baixado nao possui cabecalho ELF valido.\"}");
   }
 
-  if (execute_mode) {
-    if (send_to_elfldr(dl.body, dl.body_len) != 0) {
-      ps5_http_response_free(&dl);
-      return send_json_response(
-          conn, 502,
-          "{\"ok\":false,\"error\":\"Loader local (porta 9021) indisponivel no console.\"}");
-    }
-    size_t sent_bytes = dl.body_len;
-    ps5_http_response_free(&dl);
-    notify_ps5("Executando %s no PS5", filename);
-
-    char ok_json[384];
-    snprintf(ok_json, sizeof(ok_json),
-             "{\"ok\":true,\"action\":\"executed\",\"name\":\"%s\",\"bytes\":%zu,\"sha256\":\"%s\"}",
-             filename, sent_bytes, actual_sha);
-    return send_json_response(conn, 200, ok_json);
-  }
-
-  if (ensure_dir(PLDMGR_DIR) != 0 || ensure_dir(PLDMGR_PAYLOADS_DIR) != 0) {
+  if (ensure_dir(PLDMGR_DIR) != 0 || ensure_dir(PLDMGR_PAYLOADS_DIR) != 0 ||
+      ensure_dir(PLDMGR_LOCAL_DIR) != 0) {
     ps5_http_response_free(&dl);
     return send_json_response(
-        conn, 500, "{\"ok\":false,\"error\":\"Nao foi possivel preparar /data/pldmgr/payloads.\"}");
+        conn, 500,
+        "{\"ok\":false,\"error\":\"Nao foi possivel preparar /data/pldmgr/payloads/local.\"}");
   }
 
-  char tmp_path[280];
-  char final_path[280];
-  snprintf(tmp_path, sizeof(tmp_path), "%s/%s.tmp", PLDMGR_PAYLOADS_DIR, filename);
-  snprintf(final_path, sizeof(final_path), "%s/%s", PLDMGR_PAYLOADS_DIR, filename);
+  char stage_dir[640];
+  char backup_dir[640];
+  char target_dir[640];
+  snprintf(stage_dir, sizeof(stage_dir), "%s/.staging-%s", PLDMGR_LOCAL_DIR, slot_slug);
+  snprintf(backup_dir, sizeof(backup_dir), "%s/.backup-%s", PLDMGR_LOCAL_DIR, slot_slug);
+  snprintf(target_dir, sizeof(target_dir), "%s/%s", PLDMGR_LOCAL_DIR, slot_slug);
 
-  if (write_file_atomic_mode(tmp_path, dl.body, dl.body_len, 0644) != 0 ||
-      rename(tmp_path, final_path) != 0) {
-    unlink(tmp_path);
+  remove_tree_recursive(stage_dir);
+  remove_tree_recursive(backup_dir);
+  if (ensure_dir(stage_dir) != 0) {
     ps5_http_response_free(&dl);
     return send_json_response(
-        conn, 500, "{\"ok\":false,\"error\":\"Falha ao gravar arquivo no Payload Manager.\"}");
+        conn, 500, "{\"ok\":false,\"error\":\"Falha ao criar diretorio temporario do slot.\"}");
+  }
+
+  char stage_payload[768];
+  char stage_meta[768];
+  snprintf(stage_payload, sizeof(stage_payload), "%s/%s", stage_dir, filename);
+  snprintf(stage_meta, sizeof(stage_meta), "%s/meta.json", stage_dir);
+
+  time_t now = time(NULL);
+  struct tm utc;
+  char iso_now[40] = "2026-01-01T00:00:00Z";
+  if (gmtime_r(&now, &utc)) {
+    strftime(iso_now, sizeof(iso_now), "%Y-%m-%dT%H:%M:%SZ", &utc);
+  }
+
+  char fn_esc[256];
+  char url_esc[1536];
+  json_escape_str(filename, fn_esc, sizeof(fn_esc));
+  json_escape_str(url, url_esc, sizeof(url_esc));
+
+  char meta_json[2048];
+  snprintf(meta_json, sizeof(meta_json),
+           "{\n"
+           "  \"schema\": 2,\n"
+           "  \"kind\": \"local\",\n"
+           "  \"filename\": \"%s\",\n"
+           "  \"installed_at\": \"%s\",\n"
+           "  \"origin\": \"ps5_payload_hub\",\n"
+           "  \"origin_detail\": \"%s\"\n"
+           "}\n",
+           fn_esc, iso_now, url_esc);
+
+  if (write_file_mode(stage_payload, dl.body, dl.body_len, 0644) != 0 ||
+      write_file_mode(stage_meta, (const uint8_t *)meta_json, strlen(meta_json), 0644) != 0) {
+    remove_tree_recursive(stage_dir);
+    ps5_http_response_free(&dl);
+    return send_json_response(
+        conn, 500, "{\"ok\":false,\"error\":\"Falha ao gravar slot do Payload Manager.\"}");
+  }
+
+  struct stat st;
+  int had_target = (lstat(target_dir, &st) == 0);
+  if (had_target && rename(target_dir, backup_dir) != 0) {
+    remove_tree_recursive(stage_dir);
+    ps5_http_response_free(&dl);
+    return send_json_response(
+        conn, 500, "{\"ok\":false,\"error\":\"Falha ao atualizar slot existente.\"}");
+  }
+
+  if (rename(stage_dir, target_dir) != 0) {
+    if (had_target) rename(backup_dir, target_dir);
+    remove_tree_recursive(stage_dir);
+    ps5_http_response_free(&dl);
+    return send_json_response(
+        conn, 500, "{\"ok\":false,\"error\":\"Falha ao publicar slot no Payload Manager.\"}");
+  }
+
+  if (had_target) {
+    remove_tree_recursive(backup_dir);
   }
 
   size_t saved_bytes = dl.body_len;
   ps5_http_response_free(&dl);
-  notify_ps5("Salvo no Payload Manager: %s", filename);
 
-  char ok_json[512];
+  char final_path[768];
+  snprintf(final_path, sizeof(final_path), "%s/%s", target_dir, filename);
+  notify_ps5("Instalado no Payload Manager: %s", filename);
+
+  char ok_json[1536];
   snprintf(ok_json, sizeof(ok_json),
-           "{\"ok\":true,\"action\":\"installed\",\"name\":\"%s\",\"path\":\"%s\",\"bytes\":%zu,\"sha256\":\"%s\"}",
-           filename, final_path, saved_bytes, actual_sha);
+           "{\"ok\":true,\"action\":\"installed\",\"slotSlug\":\"%s\",\"slotKey\":\"local/%s\","
+           "\"name\":\"%s\",\"path\":\"%s\",\"bytes\":%zu,\"sha256\":\"%s\"}",
+           slot_slug, slot_slug, fn_esc, final_path, saved_bytes, actual_sha);
   return send_json_response(conn, 200, ok_json);
 }
 
@@ -702,11 +871,8 @@ static enum MHD_Result on_http_request(void *cls, struct MHD_Connection *conn, c
       return send_json_response(conn, 413, "{\"ok\":false,\"error\":\"Corpo muito grande.\"}");
     }
 
-    if (strcmp(url, "/api/local/execute") == 0) {
-      return handle_local_action(conn, pctx->body, 1);
-    }
     if (strcmp(url, "/api/local/install") == 0) {
-      return handle_local_action(conn, pctx->body, 0);
+      return handle_local_install(conn, pctx->body);
     }
     return send_json_response(conn, 404, "{\"ok\":false,\"error\":\"Rota local desconhecida.\"}");
   }
@@ -718,9 +884,13 @@ static enum MHD_Result on_http_request(void *cls, struct MHD_Connection *conn, c
   if (strcmp(url, "/api/local/status") == 0) {
     char status_json[256];
     snprintf(status_json, sizeof(status_json),
-             "{\"ok\":true,\"mode\":\"ps5-console\",\"version\":\"%s\",\"elfldrPort\":%d,\"storageDir\":\"%s\"}",
-             APP_VERSION, ELFLDR_PORT, PLDMGR_PAYLOADS_DIR);
+             "{\"ok\":true,\"mode\":\"ps5-console\",\"version\":\"%s\",\"storageDir\":\"%s\"}",
+             APP_VERSION, PLDMGR_LOCAL_DIR);
     return send_json_response(conn, 200, status_json);
+  }
+
+  if (strcmp(url, "/api/local/installed") == 0) {
+    return handle_local_installed(conn);
   }
 
   return proxy_upstream_request(conn, url);
