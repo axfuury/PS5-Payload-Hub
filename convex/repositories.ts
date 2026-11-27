@@ -4,6 +4,7 @@ import { mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { assetKindValidator, categoryValidator, syncStatusValidator } from "./schema";
 import { extractGitHubSlug, normalizeFirmwares, type Category } from "./lib/normalize";
+import { parseSearchQuery, scoreRepositorySearch } from "./lib/search";
 import { rateLimiter } from "./lib/rateLimit";
 
 const publicRepoCardValidator = v.object({
@@ -20,6 +21,7 @@ const publicRepoCardValidator = v.object({
   openIssues: v.number(),
   defaultBranch: v.string(),
   sourceOpen: v.boolean(),
+  avatarUrl: v.optional(v.string()),
   licenseName: v.optional(v.string()),
   firmwares: v.array(v.string()),
   tags: v.array(v.string()),
@@ -53,6 +55,7 @@ type PublicRepoCard = {
   openIssues: number;
   defaultBranch: string;
   sourceOpen: boolean;
+  avatarUrl?: string;
   licenseName?: string;
   firmwares: string[];
   tags: string[];
@@ -87,6 +90,7 @@ function toPublicRepoCard(doc: Doc<"repositories">): PublicRepoCard {
     openIssues: doc.openIssues,
     defaultBranch: doc.defaultBranch,
     sourceOpen: doc.sourceOpen,
+    avatarUrl: doc.avatarUrl ?? `https://avatars.githubusercontent.com/${doc.owner}?size=96`,
     licenseName: doc.licenseName,
     firmwares: doc.firmwares,
     tags: doc.tags,
@@ -153,66 +157,119 @@ export const listPublic = query({
 
     let candidates: Doc<"repositories">[];
 
+    let ordered: Doc<"repositories">[];
+
     if (searchTerm) {
-      candidates = await ctx.db
-        .query("repositories")
-        .withSearchIndex("search_repositories", (q) => {
-          let builder = q.search("searchText", searchTerm);
-          if (args.category) {
-            builder = builder.eq("category", args.category);
-          }
-          if (args.recommendedOnly) {
-            builder = builder.eq("isRecommended", true);
-          }
-          return builder;
-        })
-        .take(100);
-    } else if (args.category && sortBy === "recommended") {
-      const category = args.category;
-      candidates = await ctx.db
-        .query("repositories")
-        .withIndex("by_category_score", (q) => q.eq("category", category))
-        .order("desc")
-        .take(fetchCap);
-    } else if (sortBy === "stars") {
-      candidates = await ctx.db
-        .query("repositories")
-        .withIndex("by_stars")
-        .order("desc")
-        .take(fetchCap);
-    } else if (sortBy === "recent") {
-      candidates = await ctx.db
-        .query("repositories")
-        .withIndex("by_latest_release")
-        .order("desc")
-        .take(fetchCap);
+      const parsedSearch = parseSearchQuery(searchTerm);
+      if (parsedSearch.tokens.length === 0) {
+        return [];
+      }
+
+      if (args.category) {
+        const category = args.category;
+        candidates = await ctx.db
+          .query("repositories")
+          .withIndex("by_category_score", (q) => q.eq("category", category))
+          .order("desc")
+          .take(300);
+      } else {
+        candidates = await ctx.db
+          .query("repositories")
+          .withIndex("by_recommended_score")
+          .order("desc")
+          .take(300);
+      }
+
+      const firmwareFilter = args.firmware?.trim();
+      const applyFirmwareFilter =
+        Boolean(firmwareFilter) &&
+        firmwareFilter?.toLowerCase() !== "todos" &&
+        firmwareFilter?.toLowerCase() !== "all";
+
+      const ranked: Array<{ repo: Doc<"repositories">; relevance: number }> = [];
+      for (const repo of candidates) {
+        if (args.category && repo.category !== args.category) continue;
+        if (args.recommendedOnly && !repo.isRecommended) continue;
+        if (applyFirmwareFilter && firmwareFilter) {
+          const lowerFw = firmwareFilter.toLowerCase();
+          if (!repo.firmwares.some((fw) => fw.toLowerCase() === lowerFw)) continue;
+        }
+
+        const relevance = scoreRepositorySearch(repo, parsedSearch);
+        if (relevance > 0) {
+          ranked.push({ repo, relevance });
+        }
+      }
+
+      ranked.sort((a, b) => {
+        if (b.relevance !== a.relevance) return b.relevance - a.relevance;
+        return sortRepos([a.repo, b.repo], sortBy)[0]._id === a.repo._id ? -1 : 1;
+      });
+      ordered = ranked.map((entry) => entry.repo);
     } else {
-      candidates = await ctx.db
-        .query("repositories")
-        .withIndex("by_recommended_score")
-        .order("desc")
-        .take(fetchCap);
+      if (args.category && sortBy === "recommended") {
+        const category = args.category;
+        candidates = await ctx.db
+          .query("repositories")
+          .withIndex("by_category_score", (q) => q.eq("category", category))
+          .order("desc")
+          .take(fetchCap);
+      } else if (sortBy === "stars") {
+        candidates = await ctx.db
+          .query("repositories")
+          .withIndex("by_stars")
+          .order("desc")
+          .take(fetchCap);
+      } else if (sortBy === "recent") {
+        candidates = await ctx.db
+          .query("repositories")
+          .withIndex("by_latest_release")
+          .order("desc")
+          .take(fetchCap);
+      } else {
+        candidates = await ctx.db
+          .query("repositories")
+          .withIndex("by_recommended_score")
+          .order("desc")
+          .take(fetchCap);
+      }
+
+      const firmwareFilter = args.firmware?.trim();
+      const applyFirmwareFilter =
+        Boolean(firmwareFilter) &&
+        firmwareFilter?.toLowerCase() !== "todos" &&
+        firmwareFilter?.toLowerCase() !== "all";
+
+      const filtered = candidates.filter((repo) => {
+        if (args.category && repo.category !== args.category) return false;
+        if (args.recommendedOnly && !repo.isRecommended) return false;
+        if (applyFirmwareFilter && firmwareFilter) {
+          const lowerFw = firmwareFilter.toLowerCase();
+          const matchesFw = repo.firmwares.some((fw) => fw.toLowerCase() === lowerFw);
+          if (!matchesFw) return false;
+        }
+        return true;
+      });
+
+      ordered = sortRepos(filtered, sortBy);
     }
 
-    const firmwareFilter = args.firmware?.trim();
-    const applyFirmwareFilter =
-      Boolean(firmwareFilter) &&
-      firmwareFilter?.toLowerCase() !== "todos" &&
-      firmwareFilter?.toLowerCase() !== "all";
+    const deduped: Doc<"repositories">[] = [];
+    const seenSlugs = new Set<string>();
+    const seenGithubIds = new Set<number>();
 
-    const filtered = candidates.filter((repo) => {
-      if (args.category && repo.category !== args.category) return false;
-      if (args.recommendedOnly && !repo.isRecommended) return false;
-      if (applyFirmwareFilter && firmwareFilter) {
-        const lowerFw = firmwareFilter.toLowerCase();
-        const matchesFw = repo.firmwares.some((fw) => fw.toLowerCase() === lowerFw);
-        if (!matchesFw) return false;
+    for (const repo of ordered) {
+      if (seenSlugs.has(repo.canonicalSlug)) continue;
+      if (typeof repo.githubRepoId === "number" && seenGithubIds.has(repo.githubRepoId)) continue;
+      seenSlugs.add(repo.canonicalSlug);
+      if (typeof repo.githubRepoId === "number") {
+        seenGithubIds.add(repo.githubRepoId);
       }
-      return true;
-    });
+      deduped.push(repo);
+      if (deduped.length >= limit) break;
+    }
 
-    const ordered = sortRepos(filtered, sortBy);
-    return ordered.slice(0, limit).map(toPublicRepoCard);
+    return deduped.map(toPublicRepoCard);
   },
 });
 
@@ -237,6 +294,7 @@ export const getBySlug = query({
         openIssues: v.number(),
         defaultBranch: v.string(),
         sourceOpen: v.boolean(),
+        avatarUrl: v.optional(v.string()),
         licenseName: v.optional(v.string()),
         firmwares: v.array(v.string()),
         tags: v.array(v.string()),
@@ -284,10 +342,17 @@ export const getBySlug = query({
   handler: async (ctx, args) => {
     const normalized =
       extractGitHubSlug(args.canonicalSlug) ?? args.canonicalSlug.trim().toLowerCase();
-    const repo = await ctx.db
+    const direct = await ctx.db
       .query("repositories")
       .withIndex("by_canonical_slug", (q) => q.eq("canonicalSlug", normalized))
       .unique();
+    const alias = direct
+      ? null
+      : await ctx.db
+          .query("repoAliases")
+          .withIndex("by_alias_slug", (q) => q.eq("aliasSlug", normalized))
+          .unique();
+    const repo = direct ?? (alias ? await ctx.db.get(alias.canonicalRepoId) : null);
 
     if (!repo) return null;
 
@@ -362,12 +427,21 @@ export const listBySlugs = query({
     }
 
     const results = [];
+    const seenRepoIds = new Set<string>();
     for (const slug of uniqueSlugs) {
-      const repo = await ctx.db
+      const direct = await ctx.db
         .query("repositories")
         .withIndex("by_canonical_slug", (q) => q.eq("canonicalSlug", slug))
         .unique();
-      if (!repo) continue;
+      const alias = direct
+        ? null
+        : await ctx.db
+            .query("repoAliases")
+            .withIndex("by_alias_slug", (q) => q.eq("aliasSlug", slug))
+            .unique();
+      const repo = direct ?? (alias ? await ctx.db.get(alias.canonicalRepoId) : null);
+      if (!repo || seenRepoIds.has(repo._id)) continue;
+      seenRepoIds.add(repo._id);
       results.push({
         _id: repo._id,
         canonicalSlug: repo.canonicalSlug,
@@ -444,15 +518,23 @@ export const suggestRepository = mutation({
       throw new ConvexError("Submission rate limit reached. Please try again later.");
     }
 
-    const existing = await ctx.db
+    const directExisting = await ctx.db
       .query("repositories")
       .withIndex("by_canonical_slug", (q) => q.eq("canonicalSlug", canonicalSlug))
       .unique();
+    const aliasMatch = directExisting
+      ? null
+      : await ctx.db
+          .query("repoAliases")
+          .withIndex("by_alias_slug", (q) => q.eq("aliasSlug", canonicalSlug))
+          .unique();
+    const existing =
+      directExisting ?? (aliasMatch ? await ctx.db.get(aliasMatch.canonicalRepoId) : null);
 
     if (existing) {
       return {
         status: "existing" as const,
-        canonicalSlug,
+        canonicalSlug: existing.canonicalSlug,
         repoId: existing._id,
       };
     }

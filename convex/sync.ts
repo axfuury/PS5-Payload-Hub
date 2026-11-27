@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import {
   action,
   env,
@@ -85,6 +85,157 @@ const ASSET_KIND_PRIORITY: Record<AssetKind, number> = {
   other: 4,
 };
 
+async function upsertRepoAlias(
+  ctx: MutationCtx,
+  aliasSlug: string,
+  canonicalRepoId: Id<"repositories">,
+  canonicalSlug: string,
+): Promise<void> {
+  const normalizedAlias = extractGitHubSlug(aliasSlug) ?? aliasSlug.trim().toLowerCase();
+  if (!normalizedAlias || normalizedAlias === canonicalSlug) return;
+
+  const existing = await ctx.db
+    .query("repoAliases")
+    .withIndex("by_alias_slug", (q) => q.eq("aliasSlug", normalizedAlias))
+    .unique();
+
+  if (existing) {
+    if (
+      existing.canonicalRepoId !== canonicalRepoId ||
+      existing.canonicalSlug !== canonicalSlug
+    ) {
+      await ctx.db.patch(existing._id, {
+        canonicalRepoId,
+        canonicalSlug,
+      });
+    }
+    return;
+  }
+
+  await ctx.db.insert("repoAliases", {
+    aliasSlug: normalizedAlias,
+    canonicalRepoId,
+    canonicalSlug,
+  });
+}
+
+async function disableAliasSource(ctx: MutationCtx, slug: string): Promise<void> {
+  const normalized = extractGitHubSlug(slug) ?? slug.trim().toLowerCase();
+  if (!normalized) return;
+
+  const existingSource = await ctx.db
+    .query("syncSources")
+    .withIndex("by_url_or_slug", (q) => q.eq("urlOrSlug", normalized))
+    .unique();
+
+  if (existingSource && existingSource.kind === "github_repo" && existingSource.enabled) {
+    await ctx.db.patch(existingSource._id, {
+      enabled: false,
+      lastStatus: "synced",
+    });
+  }
+}
+
+async function resolveRepoOrAliasBySlug(
+  ctx: MutationCtx,
+  canonicalSlug: string,
+): Promise<Doc<"repositories"> | null> {
+  const direct = await ctx.db
+    .query("repositories")
+    .withIndex("by_canonical_slug", (q) => q.eq("canonicalSlug", canonicalSlug))
+    .unique();
+  if (direct) return direct;
+
+  const alias = await ctx.db
+    .query("repoAliases")
+    .withIndex("by_alias_slug", (q) => q.eq("aliasSlug", canonicalSlug))
+    .unique();
+  if (!alias) return null;
+
+  return await ctx.db.get(alias.canonicalRepoId);
+}
+
+async function mergeDuplicateRepoIntoCanonical(
+  ctx: MutationCtx,
+  duplicateId: Id<"repositories">,
+  canonicalId: Id<"repositories">,
+  canonicalSlug: string,
+): Promise<{ addedUp: number; addedDown: number }> {
+  if (duplicateId === canonicalId) {
+    return { addedUp: 0, addedDown: 0 };
+  }
+
+  const dupDoc = await ctx.db.get(duplicateId);
+  if (!dupDoc) {
+    return { addedUp: 0, addedDown: 0 };
+  }
+
+  const pointingAliases = await ctx.db
+    .query("repoAliases")
+    .withIndex("by_canonical_repo", (q) => q.eq("canonicalRepoId", duplicateId))
+    .take(50);
+  for (const alias of pointingAliases) {
+    await ctx.db.patch(alias._id, {
+      canonicalRepoId: canonicalId,
+      canonicalSlug,
+    });
+  }
+
+  const dupVotes = await ctx.db
+    .query("votes")
+    .withIndex("by_repo", (q) => q.eq("repoId", duplicateId))
+    .take(500);
+
+  let addedUp = 0;
+  let addedDown = 0;
+  for (const vote of dupVotes) {
+    const conflict = await ctx.db
+      .query("votes")
+      .withIndex("by_repo_voter", (q) =>
+        q.eq("repoId", canonicalId).eq("voterHash", vote.voterHash),
+      )
+      .unique();
+    if (!conflict) {
+      await ctx.db.insert("votes", {
+        repoId: canonicalId,
+        voterHash: vote.voterHash,
+        direction: vote.direction,
+        updatedAt: vote.updatedAt,
+      });
+      if (vote.direction === "up") addedUp += 1;
+      else addedDown += 1;
+    }
+    await ctx.db.delete(vote._id);
+  }
+
+  if (dupVotes.length === 0 && (dupDoc.upVotes > 0 || dupDoc.downVotes > 0)) {
+    addedUp += dupDoc.upVotes;
+    addedDown += dupDoc.downVotes;
+  }
+
+  const dupAssets = await ctx.db
+    .query("releaseAssets")
+    .withIndex("by_repo", (q) => q.eq("repoId", duplicateId))
+    .take(250);
+  for (const asset of dupAssets) {
+    await ctx.db.delete(asset._id);
+  }
+
+  const dupReleases = await ctx.db
+    .query("releases")
+    .withIndex("by_repo_published", (q) => q.eq("repoId", duplicateId))
+    .take(100);
+  for (const release of dupReleases) {
+    await ctx.db.delete(release._id);
+  }
+
+  await upsertRepoAlias(ctx, dupDoc.canonicalSlug, canonicalId, canonicalSlug);
+  await disableAliasSource(ctx, dupDoc.canonicalSlug);
+  await ctx.db.delete(duplicateId);
+
+  return { addedUp, addedDown };
+}
+
 function buildSearchText(parts: {
   canonicalSlug: string;
   displayName: string;
@@ -146,29 +297,26 @@ async function seedDefaultsHelper(
 
     const [owner, name] = canonicalSlug.split("/");
 
-    const existingSource = await ctx.db
-      .query("syncSources")
-      .withIndex("by_url_or_slug", (q) => q.eq("urlOrSlug", canonicalSlug))
-      .unique();
-
-    if (!existingSource) {
-      await ctx.db.insert("syncSources", {
-        kind: "github_repo",
-        urlOrSlug: canonicalSlug,
-        label: seed.displayName,
-        enabled: true,
-        defaultCategory: seed.category,
-        lastStatus: "queued",
-      });
-      sourcesInserted += 1;
-    }
-
-    const existingRepo = await ctx.db
-      .query("repositories")
-      .withIndex("by_canonical_slug", (q) => q.eq("canonicalSlug", canonicalSlug))
-      .unique();
+    const existingRepo = await resolveRepoOrAliasBySlug(ctx, canonicalSlug);
 
     if (!existingRepo) {
+      const existingSource = await ctx.db
+        .query("syncSources")
+        .withIndex("by_url_or_slug", (q) => q.eq("urlOrSlug", canonicalSlug))
+        .unique();
+
+      if (!existingSource) {
+        await ctx.db.insert("syncSources", {
+          kind: "github_repo",
+          urlOrSlug: canonicalSlug,
+          label: seed.displayName,
+          enabled: true,
+          defaultCategory: seed.category,
+          lastStatus: "queued",
+        });
+        sourcesInserted += 1;
+      }
+
       const firmwares = ["Todos"];
       const tags: string[] = [];
       await ctx.db.insert("repositories", {
@@ -251,7 +399,10 @@ export const ensureSeeded = mutation({
 
 export const upsertSyncedRepo = internalMutation({
   args: {
+    sourceRepoId: v.optional(v.id("repositories")),
+    requestedSlug: v.optional(v.string()),
     canonicalSlug: v.string(),
+    githubRepoId: v.optional(v.number()),
     owner: v.string(),
     name: v.string(),
     displayName: v.optional(v.string()),
@@ -263,6 +414,7 @@ export const upsertSyncedRepo = internalMutation({
     openIssues: v.number(),
     defaultBranch: v.string(),
     sourceOpen: v.boolean(),
+    avatarUrl: v.optional(v.string()),
     licenseName: v.optional(v.string()),
     firmwares: v.array(v.string()),
     tags: v.array(v.string()),
@@ -276,13 +428,41 @@ export const upsertSyncedRepo = internalMutation({
   handler: async (ctx, args) => {
     const now = Date.now();
     const canonicalSlug = extractGitHubSlug(args.canonicalSlug) ?? args.canonicalSlug.toLowerCase();
-    const existing = await ctx.db
+    const bySlug = await ctx.db
       .query("repositories")
       .withIndex("by_canonical_slug", (q) => q.eq("canonicalSlug", canonicalSlug))
       .unique();
+    const byGithubId =
+      typeof args.githubRepoId === "number"
+        ? await ctx.db
+            .query("repositories")
+            .withIndex("by_github_repo_id", (q) => q.eq("githubRepoId", args.githubRepoId))
+            .first()
+        : null;
+    const bySource = args.sourceRepoId ? await ctx.db.get(args.sourceRepoId) : null;
 
-    const upVotes = existing?.upVotes ?? 0;
-    const downVotes = existing?.downVotes ?? 0;
+    const existing = bySlug ?? byGithubId ?? bySource;
+    let upVotes = existing?.upVotes ?? 0;
+    let downVotes = existing?.downVotes ?? 0;
+    let etagFallback = existing?.etag;
+
+    if (existing) {
+      const mergedIds = new Set<Id<"repositories">>([existing._id]);
+      for (const candidate of [bySlug, byGithubId, bySource]) {
+        if (!candidate || mergedIds.has(candidate._id)) continue;
+        mergedIds.add(candidate._id);
+        etagFallback ??= candidate.etag;
+        const delta = await mergeDuplicateRepoIntoCanonical(
+          ctx,
+          candidate._id,
+          existing._id,
+          canonicalSlug,
+        );
+        upVotes += delta.addedUp;
+        downVotes += delta.addedDown;
+      }
+    }
+
     const resolvedCategory =
       existing && existing.category !== "other" && args.category === "other"
         ? existing.category
@@ -335,6 +515,10 @@ export const upsertSyncedRepo = internalMutation({
       openIssues: args.openIssues,
       defaultBranch: args.defaultBranch,
       sourceOpen: args.sourceOpen,
+      avatarUrl:
+        args.avatarUrl ??
+        existing?.avatarUrl ??
+        `https://avatars.githubusercontent.com/${args.owner.toLowerCase()}?size=96`,
       licenseName: args.licenseName,
       firmwares: resolvedFirmwares,
       tags: args.tags,
@@ -351,18 +535,28 @@ export const upsertSyncedRepo = internalMutation({
       recommendedScore,
       isRecommended,
       syncStatus: "synced" as const,
+      githubRepoId: args.githubRepoId ?? existing?.githubRepoId,
       lastSyncedAt: now,
-      etag: args.etag ?? existing?.etag,
+      etag: args.etag ?? etagFallback,
       lastSyncError: undefined,
       submittedBy: existing?.submittedBy ?? args.submittedBy ?? ("seed" as const),
     };
 
     let repoId: Id<"repositories">;
     if (existing) {
+      if (existing.canonicalSlug !== canonicalSlug) {
+        await upsertRepoAlias(ctx, existing.canonicalSlug, existing._id, canonicalSlug);
+        await disableAliasSource(ctx, existing.canonicalSlug);
+      }
       await ctx.db.patch(existing._id, repoFields);
       repoId = existing._id;
     } else {
       repoId = await ctx.db.insert("repositories", repoFields);
+    }
+
+    if (args.requestedSlug && args.requestedSlug !== canonicalSlug) {
+      await upsertRepoAlias(ctx, args.requestedSlug, repoId, canonicalSlug);
+      await disableAliasSource(ctx, args.requestedSlug);
     }
 
     for (const rel of sortedReleases) {
@@ -620,26 +814,25 @@ export const ingestManifestRepos = internalMutation({
       const canonicalSlug = extractGitHubSlug(entry.canonicalSlug);
       if (!canonicalSlug) continue;
 
-      const existingSource = await ctx.db
-        .query("syncSources")
-        .withIndex("by_url_or_slug", (q) => q.eq("urlOrSlug", canonicalSlug))
-        .unique();
+      const existingRepo = await resolveRepoOrAliasBySlug(ctx, canonicalSlug);
 
-      if (!existingSource) {
-        await ctx.db.insert("syncSources", {
-          kind: "github_repo",
-          urlOrSlug: canonicalSlug,
-          label: entry.displayName ?? canonicalSlug,
-          enabled: true,
-          defaultCategory: entry.category,
-          lastStatus: "queued",
-        });
+      if (!existingRepo) {
+        const existingSource = await ctx.db
+          .query("syncSources")
+          .withIndex("by_url_or_slug", (q) => q.eq("urlOrSlug", canonicalSlug))
+          .unique();
+
+        if (!existingSource) {
+          await ctx.db.insert("syncSources", {
+            kind: "github_repo",
+            urlOrSlug: canonicalSlug,
+            label: entry.displayName ?? canonicalSlug,
+            enabled: true,
+            defaultCategory: entry.category,
+            lastStatus: "queued",
+          });
+        }
       }
-
-      const existingRepo = await ctx.db
-        .query("repositories")
-        .withIndex("by_canonical_slug", (q) => q.eq("canonicalSlug", canonicalSlug))
-        .unique();
 
       const tag = entry.latestTag ?? (entry.latestAssetUrl ? "latest" : undefined);
       const releaseAt = entry.latestReleaseAt ?? (entry.latestAssetUrl ? now : undefined);
@@ -850,6 +1043,7 @@ type SyncSingleRepoResult = {
 export const syncSingleRepoById = internalAction({
   args: {
     repoId: v.id("repositories"),
+    ignoreEtag: v.optional(v.boolean()),
   },
   returns: v.object({
     status: v.union(
@@ -880,7 +1074,7 @@ export const syncSingleRepoById = internalAction({
       const token = env.GITHUB_TOKEN;
       const result = await fetchGitHubRepoAndReleases(repo.canonicalSlug, {
         token,
-        etag: repo.etag,
+        etag: args.ignoreEtag ? undefined : repo.etag,
       });
 
       if (result.status === "not_modified") {
@@ -907,7 +1101,10 @@ export const syncSingleRepoById = internalAction({
         return { status: "failed", error: result.message };
       }
 
-      await ctx.runMutation(internal.sync.upsertSyncedRepo, result.data);
+      await ctx.runMutation(internal.sync.upsertSyncedRepo, {
+        ...result.data,
+        sourceRepoId: args.repoId,
+      });
       return { status: "synced" };
     } catch (err) {
       const errorMessage =
@@ -924,6 +1121,7 @@ export const syncSingleRepoById = internalAction({
 export const syncAllSources = internalAction({
   args: {
     trigger: v.optional(v.union(v.literal("cron"), v.literal("manual"), v.literal("suggestion"))),
+    force: v.optional(v.boolean()),
   },
   returns: v.object({
     processedCount: v.number(),
@@ -931,6 +1129,7 @@ export const syncAllSources = internalAction({
   }),
   handler: async (ctx, args): Promise<{ processedCount: number; rateLimited: boolean }> => {
     const trigger = args.trigger ?? "cron";
+    const force = args.force ?? false;
     const runId: Id<"syncRuns"> = await ctx.runMutation(internal.sync.startSyncRun, {
       trigger,
     });
@@ -984,8 +1183,8 @@ export const syncAllSources = internalAction({
         }
       }
 
-      const staleBefore = Date.now() - 4 * 60 * 60 * 1000;
-      const syncBatchLimit = token?.trim() ? 30 : 12;
+      const staleBefore = force ? Date.now() + 60_000 : Date.now() - 4 * 60 * 60 * 1000;
+      const syncBatchLimit = force ? 50 : token?.trim() ? 30 : 12;
       const repoIds: Id<"repositories">[] = await ctx.runQuery(
         internal.sync.listReposNeedingSync,
         {
@@ -997,7 +1196,7 @@ export const syncAllSources = internalAction({
       for (const repoId of repoIds) {
         const res: SyncSingleRepoResult = await ctx.runAction(
           internal.sync.syncSingleRepoById,
-          { repoId },
+          { repoId, ignoreEtag: force },
         );
         if (res.status === "rate_limited") {
           rateLimited = true;
@@ -1029,7 +1228,9 @@ export const syncAllSources = internalAction({
 });
 
 export const triggerSyncNow = action({
-  args: {},
+  args: {
+    force: v.optional(v.boolean()),
+  },
   returns: v.object({
     ok: v.boolean(),
     retryAfterMs: v.optional(v.number()),
@@ -1039,6 +1240,7 @@ export const triggerSyncNow = action({
   }),
   handler: async (
     ctx,
+    args,
   ): Promise<{
     ok: boolean;
     retryAfterMs?: number;
@@ -1062,7 +1264,7 @@ export const triggerSyncNow = action({
     await ctx.runMutation(internal.sync.seedDefaultSources, {});
     const result: { processedCount: number; rateLimited: boolean } = await ctx.runAction(
       internal.sync.syncAllSources,
-      { trigger: "manual" },
+      { trigger: "manual", force: args.force },
     );
 
     return {

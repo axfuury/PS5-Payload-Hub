@@ -40,6 +40,7 @@ export default defineSchema({
     openIssues: v.number(),
     defaultBranch: v.string(),
     sourceOpen: v.boolean(),
+    avatarUrl: v.optional(v.string()),
     licenseName: v.optional(v.string()),
     firmwares: v.array(v.string()),
     tags: v.array(v.string()),
@@ -56,12 +57,14 @@ export default defineSchema({
     recommendedScore: v.number(),
     isRecommended: v.boolean(),
     syncStatus: syncStatusValidator,
+    githubRepoId: v.optional(v.number()),
     lastSyncedAt: v.optional(v.number()),
     etag: v.optional(v.string()),
     lastSyncError: v.optional(v.string()),
     submittedBy: v.union(v.literal("seed"), v.literal("manifest"), v.literal("community")),
   })
     .index("by_canonical_slug", ["canonicalSlug"])
+    .index("by_github_repo_id", ["githubRepoId"])
     .index("by_recommended_score", ["recommendedScore"])
     .index("by_category_score", ["category", "recommendedScore"])
     .index("by_stars", ["stars"])
@@ -104,7 +107,16 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_repo_voter", ["repoId", "voterHash"])
+    .index("by_repo", ["repoId"])
     .index("by_voter", ["voterHash"]),
+
+  repoAliases: defineTable({
+    aliasSlug: v.string(),
+    canonicalRepoId: v.id("repositories"),
+    canonicalSlug: v.string(),
+  })
+    .index("by_alias_slug", ["aliasSlug"])
+    .index("by_canonical_repo", ["canonicalRepoId"]),
 
   syncSources: defineTable({
     kind: v.union(v.literal("manifest_json"), v.literal("github_repo")),

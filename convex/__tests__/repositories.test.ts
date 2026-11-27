@@ -5,9 +5,11 @@ import rateLimiterTest from "@convex-dev/rate-limiter/test";
 import schema from "../schema";
 import { api, internal } from "../_generated/api";
 import {
+  extractLogoFromReadme,
   extractSha256FromReleaseBody,
   fetchGitHubRepoAndReleases,
   parseManifestPayloadsJson,
+  resolveProjectLogoUrl,
 } from "../lib/github";
 
 const modules = import.meta.glob("../**/*.ts");
@@ -445,5 +447,219 @@ describe("convex repositories & sync", () => {
       fetchFn: async () => new Response("missing", { status: 404 }),
     });
     expect(notFoundResult.status).toBe("not_found");
+  });
+
+  it("extractLogoFromReadme skips badges/donations/screenshots and resolves real project icons", () => {
+    const neoReadme = `# NeoEnabler\n\n<p align="center"><img src="assets/icon0.png" width="128" alt="NeoEnabler"></p>\n\n![Games](docs/panel-games.jpg)`;
+    expect(extractLogoFromReadme(neoReadme, "gasb07/neoenabler", "main")).toBe(
+      "https://raw.githubusercontent.com/gasb07/neoenabler/main/assets/icon0.png",
+    );
+
+    const noisyReadme = [
+      "[![Release](https://img.shields.io/github/v/release/phantomptr/ps5upload)](https://github.com)",
+      "[![Ko-fi](https://storage.ko-fi.com/cdn/kofi3.png)](https://ko-fi.com/foo)",
+      "![Banner](branding/lockup-horizontal-white.png)",
+      "![Preview](docs/screenshot-main.png)",
+      '<img src="logo.png" alt="PS5Upload" width="440" />',
+    ].join("\n");
+    expect(extractLogoFromReadme(noisyReadme, "phantomptr/ps5upload", "main")).toBe(
+      "https://raw.githubusercontent.com/phantomptr/ps5upload/main/logo.png",
+    );
+
+    const badgeOnlyReadme =
+      "![License](https://img.shields.io/badge/license-MIT-green)\n![Demo](docs/demo-screen.png)\n![UI](docs/webui.png)\n![Notice](notification.png)";
+    expect(extractLogoFromReadme(badgeOnlyReadme, "owner/repo", "main")).toBeUndefined();
+
+    const pictureDarkReadme = `<picture><source media="(prefers-color-scheme: dark)" srcset="branding/logo-white.png" /><img src="logo.png" /></picture>`;
+    expect(extractLogoFromReadme(pictureDarkReadme, "owner/repo", "main")).toBe(
+      "https://raw.githubusercontent.com/owner/repo/main/branding/logo-white.png",
+    );
+  });
+
+  it("resolveProjectLogoUrl follows standard icon paths -> README -> owner avatar fallback", async () => {
+    const fromDarkBrandingIcon = await resolveProjectLogoUrl({
+      canonicalSlug: "phantomptr/ps5upload",
+      defaultBranch: "main",
+      ownerAvatarUrl: "https://avatars.githubusercontent.com/u/10?v=4",
+      fetchFn: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (
+          url.endsWith("/branding/png/icon-dark-1024.png") ||
+          url.endsWith("/logo.png")
+        ) {
+          return new Response(null, { status: 200, headers: { "content-type": "image/png" } });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    expect(fromDarkBrandingIcon).toBe(
+      "https://raw.githubusercontent.com/phantomptr/ps5upload/main/branding/png/icon-dark-1024.png",
+    );
+
+    const fromStandardPath = await resolveProjectLogoUrl({
+      canonicalSlug: "gasb07/neoenabler",
+      defaultBranch: "main",
+      ownerAvatarUrl: "https://avatars.githubusercontent.com/u/1?v=4",
+      fetchFn: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.endsWith("/assets/icon0.png")) {
+          return new Response(null, { status: 200, headers: { "content-type": "image/png" } });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    expect(fromStandardPath).toBe(
+      "https://raw.githubusercontent.com/gasb07/neoenabler/main/assets/icon0.png",
+    );
+
+    const fromReadme = await resolveProjectLogoUrl({
+      canonicalSlug: "dev/my-tool",
+      defaultBranch: "main",
+      ownerAvatarUrl: "https://avatars.githubusercontent.com/u/2?v=4",
+      fetchFn: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.endsWith("/README.md")) {
+          return new Response('![App](./media/app-icon.png)\n', { status: 200 });
+        }
+        if (url.endsWith("/media/app-icon.png")) {
+          return new Response(null, { status: 200, headers: { "content-type": "image/png" } });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    expect(fromReadme).toBe(
+      "https://raw.githubusercontent.com/dev/my-tool/main/media/app-icon.png",
+    );
+
+    const fallbackAvatar = await resolveProjectLogoUrl({
+      canonicalSlug: "dev/no-logo",
+      defaultBranch: "main",
+      ownerAvatarUrl: "https://avatars.githubusercontent.com/u/3?v=4",
+      fetchFn: async () => new Response(null, { status: 404 }),
+    });
+    expect(fallbackAvatar).toBe("https://avatars.githubusercontent.com/u/3?v=4");
+  });
+
+  it("deduplicates renamed/redirected GitHub repos and records slug aliases", async () => {
+    const t = createTestHarness();
+    const now = Date.now();
+
+    const canonicalId = await t.mutation(internal.sync.upsertSyncedRepo, {
+      canonicalSlug: "itsplk/ps5-payload-manager",
+      requestedSlug: "itsplk/ps5-payload-manager",
+      githubRepoId: 1215068800,
+      owner: "itsplk",
+      name: "ps5-payload-manager",
+      displayName: "ps5-payload-manager",
+      description: "PS5 payload manager",
+      repoUrl: "https://github.com/itsPLK/ps5-payload-manager",
+      category: "homebrew",
+      stars: 843,
+      forks: 20,
+      openIssues: 1,
+      defaultBranch: "main",
+      sourceOpen: true,
+      firmwares: ["Todos"],
+      tags: ["ps5"],
+      releases: [],
+    });
+
+    await t.run(async (ctx) => {
+      const legacyId = await ctx.db.insert("repositories", {
+        canonicalSlug: "itsplk/pldmgr",
+        owner: "itsplk",
+        name: "pldmgr",
+        displayName: "ps5-payload-manager",
+        description: "Legacy alias row",
+        searchText: "itsplk/pldmgr ps5-payload-manager",
+        repoUrl: "https://github.com/itsPLK/pldmgr",
+        category: "homebrew",
+        stars: 843,
+        forks: 20,
+        openIssues: 1,
+        defaultBranch: "main",
+        sourceOpen: true,
+        firmwares: ["Todos"],
+        tags: [],
+        upVotes: 1,
+        downVotes: 0,
+        recommendedScore: 60,
+        isRecommended: false,
+        syncStatus: "synced",
+        lastSyncedAt: now,
+        submittedBy: "manifest",
+      });
+      await ctx.db.insert("votes", {
+        repoId: legacyId,
+        voterHash: "voter-legacy-1",
+        direction: "up",
+        updatedAt: now,
+      });
+
+      await ctx.db.insert("syncSources", {
+        kind: "github_repo",
+        urlOrSlug: "itsplk/pldmgr",
+        label: "pldmgr",
+        enabled: true,
+        lastStatus: "queued",
+      });
+    });
+
+    const legacyBefore = await t.query(api.repositories.getBySlug, {
+      canonicalSlug: "itsplk/pldmgr",
+    });
+    expect(legacyBefore).not.toBeNull();
+
+    const mergedId = await t.mutation(internal.sync.upsertSyncedRepo, {
+      sourceRepoId: legacyBefore!.repository._id,
+      requestedSlug: "itsplk/pldmgr",
+      canonicalSlug: "itsplk/ps5-payload-manager",
+      githubRepoId: 1215068800,
+      owner: "itsplk",
+      name: "ps5-payload-manager",
+      displayName: "ps5-payload-manager",
+      description: "PS5 payload manager",
+      repoUrl: "https://github.com/itsPLK/ps5-payload-manager",
+      category: "homebrew",
+      stars: 845,
+      forks: 20,
+      openIssues: 1,
+      defaultBranch: "main",
+      sourceOpen: true,
+      firmwares: ["Todos"],
+      tags: ["ps5"],
+      releases: [],
+    });
+
+    expect(mergedId).toBe(canonicalId);
+
+    const list = await t.query(api.repositories.listPublic, {});
+    expect(list.filter((r) => r.displayName === "ps5-payload-manager")).toHaveLength(1);
+    expect(list[0]?.upVotes).toBe(1);
+
+    const viaAliasLookup = await t.query(api.repositories.getBySlug, {
+      canonicalSlug: "itsplk/pldmgr",
+    });
+    expect(viaAliasLookup?.repository._id).toBe(canonicalId);
+    expect(viaAliasLookup?.repository.canonicalSlug).toBe("itsplk/ps5-payload-manager");
+
+    const suggestOldSlug = await t.mutation(api.repositories.suggestRepository, {
+      repoInput: "https://github.com/itsPLK/pldmgr",
+    });
+    expect(suggestOldSlug.status).toBe("existing");
+    expect(suggestOldSlug.repoId).toBe(canonicalId);
+    expect(suggestOldSlug.canonicalSlug).toBe("itsplk/ps5-payload-manager");
+
+    await t.mutation(internal.sync.ingestManifestRepos, {
+      entries: [
+        {
+          canonicalSlug: "itsplk/pldmgr",
+          displayName: "pldmgr",
+          firmwares: ["Todos"],
+        },
+      ],
+    });
+    const listAfterManifest = await t.query(api.repositories.listPublic, {});
+    expect(listAfterManifest).toHaveLength(1);
   });
 });

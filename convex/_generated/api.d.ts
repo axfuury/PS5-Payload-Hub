@@ -13,8 +13,11 @@ import type * as lib_github from "../lib/github.js";
 import type * as lib_normalize from "../lib/normalize.js";
 import type * as lib_rateLimit from "../lib/rateLimit.js";
 import type * as lib_scoring from "../lib/scoring.js";
+import type * as lib_search from "../lib/search.js";
+import type * as lib_translate from "../lib/translate.js";
 import type * as repositories from "../repositories.js";
 import type * as sync from "../sync.js";
+import type * as translate from "../translate.js";
 import type * as votes from "../votes.js";
 
 import type {
@@ -29,8 +32,11 @@ declare const fullApi: ApiFromModules<{
   "lib/normalize": typeof lib_normalize;
   "lib/rateLimit": typeof lib_rateLimit;
   "lib/scoring": typeof lib_scoring;
+  "lib/search": typeof lib_search;
+  "lib/translate": typeof lib_translate;
   repositories: typeof repositories;
   sync: typeof sync;
+  translate: typeof translate;
   votes: typeof votes;
 }>;
 

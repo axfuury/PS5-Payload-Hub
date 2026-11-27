@@ -19,7 +19,7 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: "PS5 Payload Hub",
   description:
-    "Catálogo verificado de payloads, loaders e homebrew para PS5 com envio direto na rede local.",
+    "Catálogo comunitário de payloads, patches de jogos e homebrew para PS5.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -28,8 +28,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="pt-BR"
       className={`${plusJakarta.variable} ${jetbrainsMono.variable} dark h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col bg-zinc-950 font-sans text-zinc-100 selection:bg-sky-500/25 selection:text-sky-100">
-        <Suspense fallback={<div className="min-h-screen bg-zinc-950" />}>
+      <body className="min-h-full flex flex-col bg-[#060a14] font-sans text-slate-100 selection:bg-sky-500/30 selection:text-sky-100">
+        <Suspense fallback={<div className="min-h-screen bg-[#060a14]" />}>
           <ConvexClientProvider>{children}</ConvexClientProvider>
         </Suspense>
       </body>

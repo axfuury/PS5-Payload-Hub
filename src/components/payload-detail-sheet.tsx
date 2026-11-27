@@ -6,13 +6,11 @@ import { AnimatePresence, motion } from "motion/react";
 import { Drawer } from "vaul";
 import {
   AlertCircle,
-  Bookmark,
   Check,
+  ChevronDown,
   Copy,
   Download,
   ExternalLink,
-  Loader2,
-  Send,
   ShieldAlert,
   ShieldCheck,
   Star,
@@ -22,13 +20,11 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../../convex/_generated/api";
+import { RepoAvatar } from "@/components/repo-avatar";
+import { VerifiedBadge } from "@/components/verified-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
-import {
-  sendPayloadViaBridge,
-  type BridgeConfig,
-} from "@/lib/bridge-client";
 import {
   formatBytes,
   formatCompactNumber,
@@ -36,21 +32,15 @@ import {
   getCategoryLabel,
 } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { hasWatchlistUpdate, type WatchlistMap } from "@/lib/watchlist";
 import type { RepositoryId } from "@/lib/types";
 
 interface PayloadDetailSheetProps {
   slug: string | null;
   onClose: () => void;
-  bridgeConfig: BridgeConfig;
-  bridgeOnline: boolean;
-  onOpenSetup: () => void;
   myVotes: Record<string, "up" | "down">;
   votingRepoId: string | null;
   onVote: (repoId: RepositoryId, direction: "up" | "down") => void;
-  watchlist: WatchlistMap;
-  onToggleWatchlist: (canonicalSlug: string, latestTag?: string) => void;
-  onMarkWatchlistSeen: (canonicalSlug: string, latestTag: string) => void;
+  resolveDescription?: (rawDescription: string) => string;
 }
 
 function useIsMobileViewport(): boolean {
@@ -67,29 +57,18 @@ function useIsMobileViewport(): boolean {
   return isMobile;
 }
 
-interface DetailContentProps {
-  slug: string;
-  onClose: () => void;
-  bridgeConfig: BridgeConfig;
-  bridgeOnline: boolean;
-  onOpenSetup: () => void;
-  myVotes: Record<string, "up" | "down">;
-  votingRepoId: string | null;
-  onVote: (repoId: RepositoryId, direction: "up" | "down") => void;
-  watchlist: WatchlistMap;
-  onToggleWatchlist: (canonicalSlug: string, latestTag?: string) => void;
-  onMarkWatchlistSeen: (canonicalSlug: string, latestTag: string) => void;
-}
-
 function PayloadDetailSkeleton() {
   return (
-    <div className="space-y-5 p-5 animate-pulse">
-      <div className="space-y-2">
-        <div className="h-5 w-48 rounded bg-zinc-800" />
-        <div className="h-3.5 w-60 rounded bg-zinc-800/80" />
+    <div className="space-y-5 p-6 animate-pulse">
+      <div className="flex items-center gap-3">
+        <div className="size-12 rounded-sm bg-slate-800" />
+        <div className="space-y-2">
+          <div className="h-5 w-48 rounded-full bg-slate-800" />
+          <div className="h-3.5 w-60 rounded-full bg-slate-800/80" />
+        </div>
       </div>
-      <div className="h-28 rounded-xl border border-zinc-800 bg-zinc-900/60" />
-      <div className="h-40 rounded-xl border border-zinc-800 bg-zinc-900/60" />
+      <div className="h-28 rounded-2xl border border-slate-800 bg-[#0c1424]" />
+      <div className="h-36 rounded-2xl border border-slate-800 bg-[#0c1424]" />
     </div>
   );
 }
@@ -97,36 +76,27 @@ function PayloadDetailSkeleton() {
 function PayloadDetailContent({
   slug,
   onClose,
-  bridgeConfig,
-  bridgeOnline,
-  onOpenSetup,
   myVotes,
   votingRepoId,
   onVote,
-  watchlist,
-  onToggleWatchlist,
-  onMarkWatchlistSeen,
-}: DetailContentProps) {
+  resolveDescription,
+}: Omit<PayloadDetailSheetProps, "slug"> & { slug: string }) {
   const detail = useQuery(api.repositories.getBySlug, { canonicalSlug: slug });
   const [copiedSha, setCopiedSha] = useState<string | null>(null);
-  const [sendingKey, setSendingKey] = useState<string | null>(null);
-  const [sendFeedback, setSendFeedback] = useState<{
-    ok: boolean;
-    message: string;
-  } | null>(null);
+  const [releasesExpanded, setReleasesExpanded] = useState(false);
 
   if (detail === undefined) {
     return (
       <div className="flex h-full flex-col">
-        <div className="flex items-center justify-between border-b border-zinc-800/80 px-5 py-3.5">
-          <span className="text-xs font-medium text-zinc-400">Detalhes do Payload</span>
+        <div className="flex items-center justify-between border-b border-slate-800/80 px-6 py-4">
+          <span className="text-xs font-medium text-slate-400">Detalhes do Payload</span>
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
             onClick={onClose}
             aria-label="Fechar painel"
-            className="text-zinc-400 hover:text-zinc-100"
+            className="rounded-full text-slate-400 hover:bg-slate-800 hover:text-white"
           >
             <X className="size-4" />
           </Button>
@@ -139,27 +109,28 @@ function PayloadDetailContent({
   if (detail === null) {
     return (
       <div className="flex h-full flex-col">
-        <div className="flex items-center justify-between border-b border-zinc-800/80 px-5 py-3.5">
-          <span className="text-xs font-medium text-zinc-400">Detalhes do Payload</span>
+        <div className="flex items-center justify-between border-b border-slate-800/80 px-6 py-4">
+          <span className="text-xs font-medium text-slate-400">Detalhes do Payload</span>
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
             onClick={onClose}
             aria-label="Fechar painel"
+            className="rounded-full text-slate-400 hover:bg-slate-800 hover:text-white"
           >
             <X className="size-4" />
           </Button>
         </div>
         <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
-          <AlertCircle className="mb-2 size-6 text-zinc-500" />
-          <p className="text-sm font-medium text-zinc-200">Repositório não encontrado</p>
+          <AlertCircle className="mb-2 size-6 text-slate-500" />
+          <p className="text-sm font-medium text-slate-200">Repositório não encontrado</p>
           <Button
             type="button"
             variant="outline"
             size="sm"
             onClick={onClose}
-            className="mt-4 border-zinc-800 bg-zinc-900 text-zinc-200"
+            className="mt-4 rounded-full border-slate-700 bg-slate-900 px-4 text-slate-200"
           >
             Voltar ao Catálogo
           </Button>
@@ -171,9 +142,6 @@ function PayloadDetailContent({
   const { repository, releases, assets } = detail;
   const activeVote = myVotes[repository._id];
   const isVoting = votingRepoId === repository._id;
-  const isWatched = Boolean(watchlist[repository.canonicalSlug.toLowerCase()]);
-  const hasUpdate = hasWatchlistUpdate(watchlist, repository.canonicalSlug, repository.latestTag);
-  const isPs5Ready = bridgeOnline && Boolean(bridgeConfig.ps5Host);
 
   const assetsByRelease = new Map<string, typeof assets>();
   for (const asset of assets) {
@@ -193,198 +161,121 @@ function PayloadDetailContent({
     }
   };
 
-  const handleSendPayload = async (params: {
-    key: string;
-    downloadUrl: string;
-    assetName: string;
-    expectedSha256?: string;
-  }) => {
-    if (!isPs5Ready) {
-      toast.info("Configure o IP do PS5 e inicie a ponte local antes de enviar.");
-      onOpenSetup();
-      return;
-    }
-
-    setSendingKey(params.key);
-    setSendFeedback(null);
-
-    try {
-      const result = await sendPayloadViaBridge({
-        host: bridgeConfig.ps5Host,
-        port: bridgeConfig.ps5Port,
-        bridgePort: bridgeConfig.bridgePort,
-        downloadUrl: params.downloadUrl,
-        assetName: params.assetName,
-        expectedSha256: params.expectedSha256,
-      });
-
-      if (!result.ok) {
-        const errorText = result.error ?? "Falha ao enviar payload para o PS5.";
-        setSendFeedback({ ok: false, message: errorText });
-        toast.error(errorText);
-        return;
-      }
-
-      const sizeText = typeof result.bytesSent === "number" ? formatBytes(result.bytesSent) : "";
-      const verificationText = result.sha256Verified
-        ? "SHA-256 verificado antes do envio"
-        : "Enviado sem SHA-256 oficial";
-      const successMessage = `${params.assetName} enviado (${sizeText}) • ${verificationText}.`;
-
-      setSendFeedback({ ok: true, message: successMessage });
-      toast.success(successMessage);
-    } finally {
-      setSendingKey(null);
-    }
-  };
-
   const totalVotes = repository.upVotes + repository.downVotes;
   const approvalPercent =
     totalVotes > 0 ? Math.round((repository.upVotes / totalVotes) * 100) : null;
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <div className="flex items-start justify-between gap-3 border-b border-zinc-800/80 px-5 py-4">
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="truncate text-base font-semibold tracking-tight text-zinc-100">
-              {repository.displayName}
-            </h2>
-            {repository.isRecommended ? (
-              <Badge
-                variant="outline"
-                className="border-emerald-500/35 bg-emerald-500/15 text-[11px] text-emerald-300"
+      <div className="flex items-start justify-between gap-3 border-b border-slate-800/80 px-6 py-4">
+        <div className="flex min-w-0 items-start gap-3">
+          <RepoAvatar
+            avatarUrl={repository.avatarUrl}
+            displayName={repository.displayName}
+            size="lg"
+          />
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-1.5">
+              <h2 translate="no" className="truncate text-base font-bold tracking-tight text-white">
+                {repository.displayName}
+              </h2>
+              {repository.isRecommended ? <VerifiedBadge /> : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+              <span translate="no" className="font-mono">{repository.canonicalSlug}</span>
+              <span>•</span>
+              <a
+                href={repository.repoUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-sky-400 transition-colors hover:text-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
               >
-                <ShieldCheck className="size-3" />
-                Recomendado
-              </Badge>
-            ) : null}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-            <span className="font-mono">{repository.canonicalSlug}</span>
-            <span>•</span>
-            <a
-              href={repository.repoUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-sky-400 transition-colors hover:text-sky-300"
-            >
-              <span>GitHub</span>
-              <ExternalLink className="size-3" />
-            </a>
+                <span>GitHub</span>
+                <ExternalLink className="size-3" />
+              </a>
+            </div>
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => onToggleWatchlist(repository.canonicalSlug, repository.latestTag)}
-            className={cn(
-              "h-8 border-zinc-800 bg-zinc-900/70 text-xs",
-              isWatched ? "border-sky-500/40 bg-sky-500/15 text-sky-300" : "text-zinc-300",
-            )}
-          >
-            <Bookmark className={cn("size-3.5", isWatched && "fill-current")} />
-            <span>{isWatched ? "Acompanhando" : "Acompanhar"}</span>
-          </Button>
-
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={onClose}
-            aria-label="Fechar detalhes"
-            className="hidden text-zinc-400 hover:text-zinc-100 md:inline-flex"
-          >
-            <X className="size-4" />
-          </Button>
-        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          onClick={onClose}
+          aria-label="Fechar detalhes"
+          className="hidden size-9 shrink-0 rounded-full text-slate-400 hover:bg-slate-800 hover:text-white md:inline-flex"
+        >
+          <X className="size-4" />
+        </Button>
       </div>
 
-      <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
-        {hasUpdate && repository.latestTag ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2.5">
-            <span className="text-xs text-sky-200 tabular-nums">
-              Nova versão disponível: <strong className="font-mono">{repository.latestTag}</strong>
-            </span>
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              onClick={() =>
-                onMarkWatchlistSeen(repository.canonicalSlug, repository.latestTag ?? "")
-              }
-              className="border-sky-500/40 bg-zinc-950/80 text-sky-200 hover:bg-zinc-900"
-            >
-              Marcar como Visto
-            </Button>
-          </div>
-        ) : null}
+      <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+        <p className="text-[13px] leading-relaxed text-slate-300">
+          {resolveDescription ? resolveDescription(repository.description) : repository.description}
+        </p>
 
-        <p className="text-xs leading-relaxed text-zinc-300">{repository.description}</p>
-
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-2.5">
-            <span className="block text-[11px] text-zinc-500">Score</span>
-            <span className="mt-0.5 block font-mono text-sm font-semibold text-zinc-100 tabular-nums">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <div className="rounded-2xl border border-slate-800/80 bg-[#0c1424] p-3">
+            <span className="block text-[11px] text-slate-400">Score</span>
+            <span className="mt-0.5 block font-mono text-sm font-semibold text-white tabular-nums">
               {repository.recommendedScore}/100
             </span>
           </div>
-          <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-2.5">
-            <span className="block text-[11px] text-zinc-500">Estrelas</span>
-            <span className="mt-0.5 inline-flex items-center gap-1 font-mono text-sm font-semibold text-zinc-100 tabular-nums">
-              <Star className="size-3.5 text-amber-400" />
+          <div className="rounded-2xl border border-slate-800/80 bg-[#0c1424] p-3">
+            <span className="block text-[11px] text-slate-400">Estrelas</span>
+            <span className="mt-0.5 inline-flex items-center gap-1 font-mono text-sm font-semibold text-amber-300 tabular-nums">
+              <Star className="size-3.5 fill-amber-400 text-amber-400" />
               {formatCompactNumber(repository.stars)}
             </span>
           </div>
-          <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-2.5">
-            <span className="block text-[11px] text-zinc-500">Aprovação</span>
-            <span className="mt-0.5 block font-mono text-sm font-semibold text-zinc-100 tabular-nums">
+          <div className="rounded-2xl border border-slate-800/80 bg-[#0c1424] p-3">
+            <span className="block text-[11px] text-slate-400">Aprovação</span>
+            <span className="mt-0.5 block font-mono text-sm font-semibold text-white tabular-nums">
               {approvalPercent !== null ? `${approvalPercent}%` : "—"}
             </span>
           </div>
-          <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-2.5">
-            <span className="block text-[11px] text-zinc-500">Licença</span>
-            <span className="mt-0.5 block truncate font-mono text-xs font-medium text-zinc-200">
+          <div className="rounded-2xl border border-slate-800/80 bg-[#0c1424] p-3">
+            <span className="block text-[11px] text-slate-400">Licença</span>
+            <span className="mt-0.5 block truncate font-mono text-xs font-medium text-slate-200">
               {repository.licenseName ?? "Código aberto"}
             </span>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge
               variant="outline"
-              className="border-zinc-700 bg-zinc-900 text-xs text-zinc-300"
+              className="rounded-full border-slate-700 bg-[#0c1424] px-3 py-1 text-xs text-slate-200"
             >
               {getCategoryLabel(repository.category)}
             </Badge>
             {repository.firmwares.map((fw) => (
               <span
                 key={fw}
-                className="rounded-md border border-zinc-800 bg-zinc-900/70 px-2 py-0.5 font-mono text-[11px] text-zinc-300 tabular-nums"
+                className="rounded-full border border-slate-800 bg-[#0c1424] px-2.5 py-1 font-mono text-[11px] text-slate-300 tabular-nums"
               >
                 FW {fw}
               </span>
             ))}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               disabled={isVoting}
               onClick={() => onVote(repository._id, "up")}
+              aria-label={`Curtir ${repository.displayName}`}
+              aria-pressed={activeVote === "up"}
               className={cn(
-                "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 font-mono text-xs tabular-nums transition-colors",
+                "inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 font-mono text-xs font-medium tabular-nums transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400",
                 activeVote === "up"
-                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                  : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700",
+                  ? "border-emerald-400 bg-emerald-500 text-slate-950 font-semibold shadow-[0_0_16px_-4px_rgba(16,185,129,0.85)]"
+                  : "border-emerald-500/25 bg-emerald-500/10 text-emerald-300 hover:border-emerald-400/50 hover:bg-emerald-500/20",
               )}
             >
-              <ThumbsUp className="size-3.5" />
+              <ThumbsUp className={cn("size-3.5", activeVote === "up" && "fill-current")} />
               <span>{repository.upVotes}</span>
             </button>
 
@@ -392,31 +283,33 @@ function PayloadDetailContent({
               type="button"
               disabled={isVoting}
               onClick={() => onVote(repository._id, "down")}
+              aria-label={`Descurtir ${repository.displayName}`}
+              aria-pressed={activeVote === "down"}
               className={cn(
-                "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 font-mono text-xs tabular-nums transition-colors",
+                "inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 font-mono text-xs font-medium tabular-nums transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400",
                 activeVote === "down"
-                  ? "border-red-500/40 bg-red-500/15 text-red-300"
-                  : "border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700",
+                  ? "border-rose-400 bg-rose-500 text-white font-semibold shadow-[0_0_16px_-4px_rgba(244,63,94,0.85)]"
+                  : "border-rose-500/25 bg-rose-500/10 text-rose-300 hover:border-rose-400/50 hover:bg-rose-500/20",
               )}
             >
-              <ThumbsDown className="size-3.5" />
+              <ThumbsDown className={cn("size-3.5", activeVote === "down" && "fill-current")} />
               <span>{repository.downVotes}</span>
             </button>
           </div>
         </div>
 
-        <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 space-y-3">
+        <div className="space-y-3.5 rounded-2xl border border-slate-800/90 bg-[#0c1424] p-4">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 Artefato Principal
               </span>
-              <p className="truncate font-mono text-sm font-medium text-zinc-100">
+              <p className="mt-0.5 truncate font-mono text-sm font-semibold text-white">
                 {repository.latestAssetName ?? "Nenhum binário publicado"}
               </p>
             </div>
-            <div className="text-right font-mono text-xs text-zinc-400 tabular-nums">
-              {repository.latestTag ? <div>{repository.latestTag}</div> : null}
+            <div className="text-right font-mono text-xs text-slate-400 tabular-nums">
+              {repository.latestTag ? <div className="text-sky-300">{repository.latestTag}</div> : null}
               {repository.latestAssetSize ? (
                 <div>{formatBytes(repository.latestAssetSize)}</div>
               ) : null}
@@ -424,9 +317,9 @@ function PayloadDetailContent({
           </div>
 
           {repository.latestAssetSha256 ? (
-            <div className="rounded-lg border border-emerald-500/25 bg-zinc-950/80 p-2.5 space-y-1.5">
+            <div className="space-y-1.5 rounded-xl border border-emerald-500/25 bg-[#060a14] p-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-300">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
                   <ShieldCheck className="size-3.5" />
                   SHA-256 oficial
                 </span>
@@ -435,7 +328,7 @@ function PayloadDetailContent({
                   variant="ghost"
                   size="xs"
                   onClick={() => handleCopySha(repository.latestAssetSha256!)}
-                  className="text-zinc-300 hover:text-zinc-100"
+                  className="rounded-full text-slate-300 hover:bg-slate-800 hover:text-white"
                 >
                   {copiedSha === repository.latestAssetSha256 ? (
                     <Check className="size-3 text-emerald-400" />
@@ -445,141 +338,106 @@ function PayloadDetailContent({
                   <span>Copiar SHA-256</span>
                 </Button>
               </div>
-              <p className="break-all font-mono text-[11px] text-zinc-400">
+              <p className="break-all font-mono text-[11px] text-slate-400">
                 {repository.latestAssetSha256}
               </p>
             </div>
           ) : (
-            <div className="flex items-center gap-2 rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-xs text-amber-300">
+            <div className="flex items-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200">
               <ShieldAlert className="size-4 shrink-0" />
               <span>Checksum não informado pelo autor</span>
             </div>
           )}
 
           {repository.latestAssetUrl ? (
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <a
-                href={repository.latestAssetUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 text-xs font-medium text-zinc-100 transition-colors hover:border-zinc-600 hover:bg-zinc-800"
-              >
-                <Download className="size-3.5" />
-                <span>Baixar Payload</span>
-              </a>
-
-              <Button
-                type="button"
-                disabled={sendingKey === "primary"}
-                onClick={() =>
-                  handleSendPayload({
-                    key: "primary",
-                    downloadUrl: repository.latestAssetUrl!,
-                    assetName: repository.latestAssetName ?? `${repository.name}.elf`,
-                    expectedSha256: repository.latestAssetSha256,
-                  })
-                }
-                className={cn(
-                  "h-9 flex-1 font-medium",
-                  isPs5Ready
-                    ? "bg-sky-500 text-zinc-950 hover:bg-sky-400"
-                    : "border border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800",
-                )}
-              >
-                {sendingKey === "primary" ? (
-                  <Loader2 className="size-3.5 animate-spin" />
-                ) : (
-                  <Send className="size-3.5" />
-                )}
-                <span>Enviar para PS5</span>
-              </Button>
-            </div>
-          ) : null}
-
-          {!isPs5Ready && repository.latestAssetUrl ? (
-            <p className="text-[11px] text-zinc-400">
-              Configure o IP do PS5 e inicie a ponte local para envio direto.
-            </p>
-          ) : null}
-
-          {sendFeedback ? (
-            <div
-              className={cn(
-                "rounded-lg border px-3 py-2 text-xs tabular-nums",
-                sendFeedback.ok
-                  ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
-                  : "border-red-500/35 bg-red-500/10 text-red-300",
-              )}
+            <a
+              href={repository.latestAssetUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-[#0070D1] px-5 text-sm font-semibold text-white shadow-[0_10px_24px_-8px_rgba(0,112,209,0.85)] transition-all hover:bg-[#1a84e0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
             >
-              {sendFeedback.message}
-            </div>
+              <Download className="size-4" />
+              <span>Baixar Payload</span>
+            </a>
           ) : null}
         </div>
 
-        <Separator className="bg-zinc-800/80" />
+        <Separator className="bg-slate-800/80" />
 
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-              Histórico de Releases
-            </h3>
-            <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
-              {releases.length}
-            </span>
-          </div>
+        <div className="space-y-2.5">
+          <button
+            type="button"
+            aria-expanded={releasesExpanded}
+            onClick={() => setReleasesExpanded((prev) => !prev)}
+            className="flex min-h-[44px] w-full items-center justify-between gap-3 rounded-2xl border border-slate-800/80 bg-[#0c1424]/80 px-4 py-2.5 text-left transition-colors hover:border-sky-500/40 hover:bg-[#101a30] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+          >
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+                Histórico de Releases
+              </span>
+              <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-300 tabular-nums">
+                {releases.length}
+              </span>
+            </div>
+            <ChevronDown
+              className={cn(
+                "size-4 text-slate-400 transition-transform duration-150",
+                releasesExpanded && "rotate-180 text-sky-300",
+              )}
+            />
+          </button>
 
-          {releases.length === 0 ? (
-            <p className="rounded-lg border border-zinc-800/80 bg-zinc-900/40 p-3 text-xs text-zinc-400">
-              Nenhuma release sincronizada ainda para este repositório.
-            </p>
-          ) : (
-            <div className="space-y-3">
-              {releases.map((release) => {
-                const relAssets = assetsByRelease.get(release._id) ?? [];
-                return (
-                  <div
-                    key={release._id}
-                    className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-3.5 space-y-2.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-mono text-xs font-semibold text-zinc-100 tabular-nums">
-                          {release.tagName}
+          {releasesExpanded ? (
+            releases.length === 0 ? (
+              <p className="rounded-2xl border border-slate-800/80 bg-[#0c1424]/60 p-4 text-xs text-slate-400">
+                Nenhuma release sincronizada ainda para este repositório.
+              </p>
+            ) : (
+              <div className="space-y-3 pt-1">
+                {releases.map((release) => {
+                  const relAssets = assetsByRelease.get(release._id) ?? [];
+                  return (
+                    <div
+                      key={release._id}
+                      className="space-y-2.5 rounded-2xl border border-slate-800/80 bg-[#0c1424]/70 p-4"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="font-mono text-xs font-semibold text-white tabular-nums">
+                            {release.tagName}
+                          </span>
+                          {release.isPrerelease ? (
+                            <Badge
+                              variant="outline"
+                              className="rounded-full border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-300"
+                            >
+                              Pré-lançamento
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                          {formatRelativeDate(release.publishedAt)}
                         </span>
-                        {release.isPrerelease ? (
-                          <Badge
-                            variant="outline"
-                            className="border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-300"
-                          >
-                            Pré-lançamento
-                          </Badge>
-                        ) : null}
                       </div>
-                      <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
-                        {formatRelativeDate(release.publishedAt)}
-                      </span>
-                    </div>
 
-                    {release.notes.trim() ? (
-                      <p className="whitespace-pre-line line-clamp-4 text-xs leading-relaxed text-zinc-400">
-                        {release.notes.trim()}
-                      </p>
-                    ) : null}
+                      {release.notes.trim() ? (
+                        <p className="line-clamp-4 whitespace-pre-line text-xs leading-relaxed text-slate-400">
+                          {release.notes.trim()}
+                        </p>
+                      ) : null}
 
-                    {relAssets.length > 0 ? (
-                      <div className="space-y-1.5 pt-1">
-                        {relAssets.map((asset) => {
-                          const assetKey = `asset-${asset._id}`;
-                          return (
+                      {relAssets.length > 0 ? (
+                        <div className="space-y-1.5 pt-1">
+                          {relAssets.map((asset) => (
                             <div
                               key={asset._id}
-                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/70 px-2.5 py-2"
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-[#060a14]/80 px-3 py-2"
                             >
                               <div className="min-w-0 flex-1">
-                                <p className="truncate font-mono text-xs text-zinc-200">
+                                <p className="truncate font-mono text-xs text-slate-200">
                                   {asset.name}
                                 </p>
-                                <div className="flex items-center gap-2 text-[11px] text-zinc-500 tabular-nums">
+                                <div className="flex items-center gap-2 text-[11px] text-slate-500 tabular-nums">
                                   <span>{formatBytes(asset.sizeBytes)}</span>
                                   {asset.sha256 ? (
                                     <span className="text-emerald-400/90">SHA-256</span>
@@ -587,7 +445,7 @@ function PayloadDetailContent({
                                 </div>
                               </div>
 
-                              <div className="flex items-center gap-1">
+                              <div className="flex items-center gap-1.5">
                                 {asset.sha256 ? (
                                   <Button
                                     type="button"
@@ -595,7 +453,7 @@ function PayloadDetailContent({
                                     size="icon-xs"
                                     onClick={() => handleCopySha(asset.sha256!)}
                                     aria-label={`Copiar SHA-256 de ${asset.name}`}
-                                    className="text-zinc-400 hover:text-zinc-100"
+                                    className="rounded-full text-slate-400 hover:bg-slate-800 hover:text-white"
                                   >
                                     {copiedSha === asset.sha256 ? (
                                       <Check className="size-3 text-emerald-400" />
@@ -610,44 +468,21 @@ function PayloadDetailContent({
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   aria-label={`Baixar ${asset.name}`}
-                                  className="inline-flex size-7 items-center justify-center rounded-md border border-zinc-800 bg-zinc-900 text-zinc-300 transition-colors hover:border-zinc-700 hover:text-zinc-100"
+                                  className="inline-flex size-8 items-center justify-center rounded-full border border-slate-800 bg-slate-900 text-slate-200 transition-colors hover:border-sky-400/50 hover:bg-[#0070D1] hover:text-white"
                                 >
                                   <Download className="size-3.5" />
                                 </a>
-
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="xs"
-                                  disabled={sendingKey === assetKey}
-                                  onClick={() =>
-                                    handleSendPayload({
-                                      key: assetKey,
-                                      downloadUrl: asset.downloadUrl,
-                                      assetName: asset.name,
-                                      expectedSha256: asset.sha256,
-                                    })
-                                  }
-                                  className="border-zinc-800 bg-zinc-900 text-zinc-200 hover:bg-zinc-800"
-                                >
-                                  {sendingKey === assetKey ? (
-                                    <Loader2 className="size-3 animate-spin" />
-                                  ) : (
-                                    <Send className="size-3" />
-                                  )}
-                                  <span>Enviar</span>
-                                </Button>
                               </div>
                             </div>
-                          );
-                        })}
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            )
+          ) : null}
         </div>
       </div>
     </div>
@@ -657,15 +492,10 @@ function PayloadDetailContent({
 export function PayloadDetailSheet({
   slug,
   onClose,
-  bridgeConfig,
-  bridgeOnline,
-  onOpenSetup,
   myVotes,
   votingRepoId,
   onVote,
-  watchlist,
-  onToggleWatchlist,
-  onMarkWatchlistSeen,
+  resolveDescription,
 }: PayloadDetailSheetProps) {
   const isMobile = useIsMobileViewport();
 
@@ -690,23 +520,18 @@ export function PayloadDetailSheet({
       >
         <Drawer.Portal>
           <Drawer.Overlay className="fixed inset-0 z-50 bg-black/50" />
-          <Drawer.Content className="fixed inset-x-0 bottom-0 z-50 mt-14 flex max-h-[90dvh] flex-col rounded-t-2xl border-t border-zinc-800 bg-zinc-950 pb-[env(safe-area-inset-bottom,0px)] outline-none">
-            <div className="mx-auto mt-2.5 mb-1 h-1.5 w-10 shrink-0 rounded-full bg-zinc-700" />
+          <Drawer.Content className="fixed inset-x-0 bottom-0 z-50 mt-14 flex max-h-[90dvh] flex-col rounded-t-3xl border-t border-slate-800 bg-[#090f1d] pb-[env(safe-area-inset-bottom,0px)] outline-none">
+            <div className="mx-auto mt-3 mb-1 h-1.5 w-12 shrink-0 rounded-full bg-slate-700" />
             <Drawer.Title className="sr-only">Detalhes do Payload</Drawer.Title>
             {slug ? (
               <PayloadDetailContent
                 key={slug}
                 slug={slug}
                 onClose={onClose}
-                bridgeConfig={bridgeConfig}
-                bridgeOnline={bridgeOnline}
-                onOpenSetup={onOpenSetup}
                 myVotes={myVotes}
                 votingRepoId={votingRepoId}
                 onVote={onVote}
-                watchlist={watchlist}
-                onToggleWatchlist={onToggleWatchlist}
-                onMarkWatchlistSeen={onMarkWatchlistSeen}
+                resolveDescription={resolveDescription}
               />
             ) : null}
           </Drawer.Content>
@@ -737,21 +562,16 @@ export function PayloadDetailSheet({
             animate={{ x: 0 }}
             exit={{ x: "100%" }}
             transition={{ type: "spring", stiffness: 360, damping: 32 }}
-            className="fixed top-0 right-0 z-50 flex h-full w-full max-w-xl flex-col border-l border-zinc-800 bg-zinc-950"
+            className="fixed top-0 right-0 z-50 flex h-full w-full max-w-xl flex-col rounded-l-3xl border-l border-slate-800 bg-[#090f1d]"
           >
             <PayloadDetailContent
               key={slug}
               slug={slug}
               onClose={onClose}
-              bridgeConfig={bridgeConfig}
-              bridgeOnline={bridgeOnline}
-              onOpenSetup={onOpenSetup}
               myVotes={myVotes}
               votingRepoId={votingRepoId}
               onVote={onVote}
-              watchlist={watchlist}
-              onToggleWatchlist={onToggleWatchlist}
-              onMarkWatchlistSeen={onMarkWatchlistSeen}
+              resolveDescription={resolveDescription}
             />
           </motion.aside>
         </div>

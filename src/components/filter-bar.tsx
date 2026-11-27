@@ -1,6 +1,5 @@
 "use client";
 
-import { Bookmark, ShieldCheck } from "lucide-react";
 import {
   Select,
   SelectContent,
@@ -22,12 +21,6 @@ interface FilterBarProps {
   onCategoryChange: (category: "all" | RepoCategory) => void;
   firmware: string;
   onFirmwareChange: (firmware: string) => void;
-  recommendedOnly: boolean;
-  onRecommendedOnlyChange: (value: boolean) => void;
-  watchlistOnly: boolean;
-  onWatchlistOnlyChange: (value: boolean) => void;
-  unreadWatchlistCount: number;
-  watchlistCount: number;
   sortBy: SortOption;
   onSortByChange: (sortBy: SortOption) => void;
 }
@@ -37,12 +30,6 @@ export function FilterBar({
   onCategoryChange,
   firmware,
   onFirmwareChange,
-  recommendedOnly,
-  onRecommendedOnlyChange,
-  watchlistOnly,
-  onWatchlistOnlyChange,
-  unreadWatchlistCount,
-  watchlistCount,
   sortBy,
   onSortByChange,
 }: FilterBarProps) {
@@ -50,132 +37,90 @@ export function FilterBar({
     SORT_OPTIONS.find((option) => option.value === sortBy)?.label ?? "Recomendados";
 
   return (
-    <section aria-label="Filtros do catálogo" className="flex flex-col gap-3">
-      <div className="border-b border-zinc-800/80">
-        <nav
-          aria-label="Categorias"
-          className="-mb-px flex items-center gap-1 overflow-x-auto"
+    <section
+      aria-label="Filtros do catálogo"
+      className="flex flex-col justify-between gap-3 xl:flex-row xl:items-center"
+    >
+      <nav aria-label="Categorias" className="flex flex-wrap items-center gap-2">
+        {CATEGORY_FILTER_OPTIONS.map((option) => {
+          const active = category === option.value;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onCategoryChange(option.value)}
+              className={cn(
+                "inline-flex min-h-[40px] shrink-0 items-center whitespace-nowrap rounded-full border px-4 py-2 text-[13px] font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#060a14]",
+                active
+                  ? "border-sky-400/60 bg-[#0070D1] text-white shadow-[0_8px_22px_-6px_rgba(0,112,209,0.75)]"
+                  : "border-slate-800/90 bg-[#0c1424] text-slate-300 hover:border-sky-500/40 hover:bg-[#111c33] hover:text-white",
+              )}
+            >
+              {option.label}
+            </button>
+          );
+        })}
+      </nav>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Select
+          value={firmware}
+          onValueChange={(value) => {
+            if (typeof value === "string") {
+              onFirmwareChange(value);
+            }
+          }}
         >
-          {CATEGORY_FILTER_OPTIONS.map((option) => {
-            const active = category === option.value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                onClick={() => onCategoryChange(option.value)}
-                className={cn(
-                  "relative shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-[13px] font-medium transition-colors duration-150",
-                  active
-                    ? "border-zinc-100 text-zinc-100"
-                    : "border-transparent text-zinc-400 hover:text-zinc-200",
-                )}
-              >
+          <SelectTrigger
+            aria-label="Filtrar por firmware"
+            className="h-10 min-w-[118px] rounded-full border-slate-800/90 bg-[#0c1424] px-3.5 text-xs font-medium text-slate-200 tabular-nums focus-visible:ring-2 focus-visible:ring-sky-400"
+          >
+            <span className="text-slate-400">FW:</span>
+            <SelectValue>{firmware}</SelectValue>
+          </SelectTrigger>
+          <SelectContent
+            align="end"
+            className="rounded-2xl border-slate-800 bg-[#0e172a] text-slate-100"
+          >
+            {FIRMWARE_FILTER_OPTIONS.map((fw) => (
+              <SelectItem key={fw} value={fw} className="rounded-xl text-xs tabular-nums">
+                {fw}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <Select
+          value={sortBy}
+          onValueChange={(value) => {
+            if (
+              value === "recommended" ||
+              value === "stars" ||
+              value === "votes" ||
+              value === "recent"
+            ) {
+              onSortByChange(value);
+            }
+          }}
+        >
+          <SelectTrigger
+            aria-label="Ordenar catálogo"
+            className="h-10 min-w-[160px] rounded-full border-slate-800/90 bg-[#0c1424] px-3.5 text-xs font-medium text-slate-200 focus-visible:ring-2 focus-visible:ring-sky-400"
+          >
+            <SelectValue>{currentSortLabel}</SelectValue>
+          </SelectTrigger>
+          <SelectContent
+            align="end"
+            className="rounded-2xl border-slate-800 bg-[#0e172a] text-slate-100"
+          >
+            {SORT_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value} className="rounded-xl text-xs">
                 {option.label}
-              </button>
-            );
-          })}
-        </nav>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onRecommendedOnlyChange(!recommendedOnly)}
-            aria-pressed={recommendedOnly}
-            className={cn(
-              "inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors duration-150",
-              recommendedOnly
-                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                : "border-zinc-800 bg-zinc-900/50 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200",
-            )}
-          >
-            <ShieldCheck className="size-3.5" />
-            <span>Recomendados</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onWatchlistOnlyChange(!watchlistOnly)}
-            aria-pressed={watchlistOnly}
-            className={cn(
-              "inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors duration-150",
-              watchlistOnly
-                ? "border-sky-500/40 bg-sky-500/15 text-sky-300"
-                : "border-zinc-800 bg-zinc-900/50 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200",
-            )}
-          >
-            <Bookmark className="size-3.5" />
-            <span>Acompanhados</span>
-            {unreadWatchlistCount > 0 ? (
-              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-sky-500 px-1 font-mono text-[10px] font-semibold text-zinc-950 tabular-nums">
-                {unreadWatchlistCount}
-              </span>
-            ) : watchlistCount > 0 ? (
-              <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
-                {watchlistCount}
-              </span>
-            ) : null}
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5">
-            <Select
-              value={firmware}
-              onValueChange={(value) => {
-                if (typeof value === "string") {
-                  onFirmwareChange(value);
-                }
-              }}
-            >
-              <SelectTrigger
-                aria-label="Filtrar por firmware"
-                className="h-8 min-w-[106px] border-zinc-800 bg-zinc-900/60 text-xs text-zinc-300 tabular-nums"
-              >
-                <span className="text-zinc-500">FW:</span>
-                <SelectValue>{firmware}</SelectValue>
-              </SelectTrigger>
-              <SelectContent align="end" className="border-zinc-800 bg-zinc-900 text-zinc-100">
-                {FIRMWARE_FILTER_OPTIONS.map((fw) => (
-                  <SelectItem key={fw} value={fw} className="text-xs tabular-nums">
-                    {fw}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <Select
-              value={sortBy}
-              onValueChange={(value) => {
-                if (
-                  value === "recommended" ||
-                  value === "stars" ||
-                  value === "votes" ||
-                  value === "recent"
-                ) {
-                  onSortByChange(value);
-                }
-              }}
-            >
-              <SelectTrigger
-                aria-label="Ordenar catálogo"
-                className="h-8 min-w-[146px] border-zinc-800 bg-zinc-900/60 text-xs text-zinc-300"
-              >
-                <SelectValue>{currentSortLabel}</SelectValue>
-              </SelectTrigger>
-              <SelectContent align="end" className="border-zinc-800 bg-zinc-900 text-zinc-100">
-                {SORT_OPTIONS.map((option) => (
-                  <SelectItem key={option.value} value={option.value} className="text-xs">
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </div>
     </section>
   );

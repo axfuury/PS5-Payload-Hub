@@ -28,6 +28,8 @@ export interface GitHubReleaseInput {
 
 export interface GitHubSyncedRepoPayload {
   canonicalSlug: string;
+  requestedSlug?: string;
+  githubRepoId?: number;
   owner: string;
   name: string;
   displayName: string;
@@ -39,6 +41,7 @@ export interface GitHubSyncedRepoPayload {
   openIssues: number;
   defaultBranch: string;
   sourceOpen: boolean;
+  avatarUrl?: string;
   licenseName?: string;
   firmwares: string[];
   tags: string[];
@@ -69,6 +72,176 @@ export interface ManifestRepoEntry {
 const HEX_64_RE = /\b([a-fA-F0-9]{64})\b/g;
 const MAX_SIDECAR_BYTES = 10 * 1024;
 const MAX_SIDECARS_PER_REPO = 5;
+
+const STANDARD_LOGO_PATHS = [
+  "assets/icon0.png",
+  "icon0.png",
+  "assets/icon.png",
+  "icon.png",
+  "branding/png/icon-dark-1024.png",
+  "branding/png/icon-1024.png",
+  "branding/icon-dark.png",
+  "branding/icon.png",
+  "logo.png",
+  "assets/logo.png",
+] as const;
+
+const IGNORED_LOGO_HOST_FRAGMENTS = [
+  "shields.io",
+  "badgen.net",
+  "codecov.io",
+  "coveralls.io",
+  "star-history.com",
+  "contrib.rocks",
+  "skillicons.dev",
+  "komarev.com",
+  "ko-fi.com",
+  "buymeacoffee.com",
+  "patreon.com",
+  "opencollective.com",
+  "discord.com",
+  "discordapp.com",
+];
+
+const IGNORED_LOGO_PATH_RE =
+  /(screenshot|preview|demo|gameplay|banner|lockup|header|cover|webui|notification|paypal|kofi|badge|donate|\.(mp4|mov|webm|gif)$)/i;
+
+function resolveRepoImageUrl(
+  rawSrc: string,
+  canonicalSlug: string,
+  defaultBranch: string,
+): string | undefined {
+  const cleaned = rawSrc.trim().replace(/^['"]|['"]$/g, "");
+  if (!cleaned || cleaned.startsWith("data:") || cleaned.startsWith("#")) {
+    return undefined;
+  }
+
+  if (/^https?:\/\//i.test(cleaned)) {
+    try {
+      const parsed = new URL(cleaned);
+      const host = parsed.hostname.toLowerCase();
+      if (IGNORED_LOGO_HOST_FRAGMENTS.some((frag) => host.includes(frag))) {
+        return undefined;
+      }
+      if (host === "github.com") {
+        const blobMatch = parsed.pathname.match(/^\/([^/]+\/[^/]+)\/(?:blob|raw)\/([^/]+)\/(.+)$/);
+        if (blobMatch) {
+          return `https://raw.githubusercontent.com/${blobMatch[1]}/${blobMatch[2]}/${blobMatch[3]}`;
+        }
+      }
+      return cleaned;
+    } catch {
+      return undefined;
+    }
+  }
+
+  const relativePath = cleaned.replace(/^\.\//, "").replace(/^\/+/, "");
+  if (!relativePath) return undefined;
+  return `https://raw.githubusercontent.com/${canonicalSlug}/${defaultBranch}/${relativePath}`;
+}
+
+/**
+ * Extracts a likely project icon/logo URL from the top of a repository README,
+ * filtering out badges, donation buttons, banners, and screenshots.
+ */
+export function extractLogoFromReadme(
+  readmeText: string,
+  canonicalSlug: string,
+  defaultBranch: string,
+): string | undefined {
+  if (!readmeText) return undefined;
+  const topLines = readmeText.split(/\r?\n/).slice(0, 50).join("\n");
+
+  const rawCandidates: string[] = [];
+  const darkSourceRe =
+    /<source\b[^>]*prefers-color-scheme:\s*dark[^>]*\bsrcset\s*=\s*["']([^"'\s,]+)[^"']*["'][^>]*>/gi;
+  const htmlImgRe = /<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi;
+  const mdImgRe = /!\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g;
+
+  for (const match of topLines.matchAll(darkSourceRe)) {
+    if (match[1]) rawCandidates.push(match[1]);
+  }
+  for (const match of topLines.matchAll(htmlImgRe)) {
+    if (match[1]) rawCandidates.push(match[1]);
+  }
+  for (const match of topLines.matchAll(mdImgRe)) {
+    if (match[1]) rawCandidates.push(match[1]);
+  }
+
+  for (const candidate of rawCandidates) {
+    if (IGNORED_LOGO_PATH_RE.test(candidate)) continue;
+    const resolved = resolveRepoImageUrl(candidate, canonicalSlug, defaultBranch);
+    if (!resolved || IGNORED_LOGO_PATH_RE.test(resolved)) continue;
+    return resolved;
+  }
+
+  return undefined;
+}
+
+async function isReachableImageUrl(url: string, fetchImpl: typeof fetch): Promise<boolean> {
+  try {
+    const res = await fetchImpl(url, {
+      method: "HEAD",
+      headers: {
+        "User-Agent": "PS5-Payload-Hub/1.0",
+      },
+    });
+    if (!res.ok) return false;
+    const contentType = res.headers.get("content-type")?.toLowerCase() ?? "";
+    return contentType === "" || contentType.startsWith("image/");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves the best repository project icon via:
+ * 1) standard repo icon paths (`assets/icon0.png`, `logo.png`, etc.),
+ * 2) filtered README top logo extraction,
+ * 3) GitHub owner avatar fallback.
+ */
+export async function resolveProjectLogoUrl(params: {
+  canonicalSlug: string;
+  defaultBranch: string;
+  ownerAvatarUrl: string;
+  fetchFn?: typeof fetch;
+}): Promise<string> {
+  const fetchImpl = params.fetchFn ?? globalThis.fetch;
+  const baseRaw = `https://raw.githubusercontent.com/${params.canonicalSlug}/${params.defaultBranch}`;
+
+  const standardCandidates = STANDARD_LOGO_PATHS.map((p) => `${baseRaw}/${p}`);
+  const standardChecks = await Promise.all(
+    standardCandidates.map(async (url) => ({
+      url,
+      ok: await isReachableImageUrl(url, fetchImpl),
+    })),
+  );
+  const firstStandard = standardChecks.find((check) => check.ok);
+  if (firstStandard) {
+    return firstStandard.url;
+  }
+
+  for (const readmeName of ["README.md", "readme.md"]) {
+    try {
+      const readmeRes = await fetchImpl(`${baseRaw}/${readmeName}`, {
+        headers: {
+          "User-Agent": "PS5-Payload-Hub/1.0",
+        },
+      });
+      if (!readmeRes.ok) continue;
+      const text = await readmeRes.text();
+      const candidate = extractLogoFromReadme(text, params.canonicalSlug, params.defaultBranch);
+      if (candidate && (await isReachableImageUrl(candidate, fetchImpl))) {
+        return candidate;
+      }
+      break;
+    } catch {
+      // Ignore README fetch error and continue to fallback
+    }
+  }
+
+  return params.ownerAvatarUrl;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -462,21 +635,36 @@ export async function fetchGitHubRepoAndReleases(
   const ownerObj = isRecord(repoRaw.owner) ? repoRaw.owner : null;
   const licenseObj = isRecord(repoRaw.license) ? repoRaw.license : null;
 
-  const owner = asString(ownerObj?.login)?.toLowerCase() ?? canonicalSlug.split("/")[0];
-  const displayName = asString(repoRaw.name) ?? canonicalSlug.split("/")[1];
+  const resolvedFullName = asString(repoRaw.full_name);
+  const actualCanonicalSlug =
+    (resolvedFullName ? extractGitHubSlug(resolvedFullName) : null) ?? canonicalSlug;
+  const requestedSlug = actualCanonicalSlug !== canonicalSlug ? canonicalSlug : undefined;
+  const githubRepoId = asNumber(repoRaw.id);
+
+  const owner = asString(ownerObj?.login)?.toLowerCase() ?? actualCanonicalSlug.split("/")[0];
+  const ownerAvatarUrl =
+    asString(ownerObj?.avatar_url) ?? `https://avatars.githubusercontent.com/${owner}?size=96`;
+  const displayName = asString(repoRaw.name) ?? actualCanonicalSlug.split("/")[1];
   const name = displayName.toLowerCase();
   const description = asString(repoRaw.description)?.trim() || "Sem descrição informada no GitHub.";
-  const repoUrl = asString(repoRaw.html_url) ?? `https://github.com/${canonicalSlug}`;
+  const repoUrl = asString(repoRaw.html_url) ?? `https://github.com/${actualCanonicalSlug}`;
   const stars = Math.max(0, asNumber(repoRaw.stargazers_count) ?? 0);
   const forks = Math.max(0, asNumber(repoRaw.forks_count) ?? 0);
   const openIssues = Math.max(0, asNumber(repoRaw.open_issues_count) ?? 0);
   const defaultBranch = asString(repoRaw.default_branch) ?? "main";
+
+  const avatarUrl = await resolveProjectLogoUrl({
+    canonicalSlug: actualCanonicalSlug,
+    defaultBranch,
+    ownerAvatarUrl,
+    fetchFn: fetchImpl,
+  });
   const sourceOpen = !(asBoolean(repoRaw.private) ?? false);
   const licenseRaw = asString(licenseObj?.spdx_id) ?? asString(licenseObj?.name);
   const licenseName = licenseRaw && licenseRaw !== "NOASSERTION" ? licenseRaw : undefined;
   const topics = asStringArray(repoRaw.topics).map((t) => t.toLowerCase());
 
-  const releasesEndpoint = `https://api.github.com/repos/${canonicalSlug}/releases?per_page=5`;
+  const releasesEndpoint = `https://api.github.com/repos/${actualCanonicalSlug}/releases?per_page=5`;
   let releasesRaw: unknown = [];
 
   try {
@@ -622,7 +810,9 @@ export async function fetchGitHubRepoAndReleases(
   return {
     status: "ok",
     data: {
-      canonicalSlug,
+      canonicalSlug: actualCanonicalSlug,
+      requestedSlug,
+      githubRepoId,
       owner,
       name,
       displayName,
@@ -634,6 +824,7 @@ export async function fetchGitHubRepoAndReleases(
       openIssues,
       defaultBranch,
       sourceOpen,
+      avatarUrl,
       licenseName,
       firmwares,
       tags: topics.slice(0, 12),
